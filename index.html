@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>股市風雲</title>
+<meta name="theme-color" content="#0d1520">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css?v=20261206g">
+</head>
+<body>
+<div id="app">
+  <!-- 標題畫面 -->
+  <section id="screen-title" class="screen active">
+    <!-- 主視覺（img/title.webp）已經畫好標題、副標和三個按鈕：按鈕位置放透明的熱區 -->
+    <div class="title-bg"></div>
+    <div class="title-stage">
+      <h1 class="sr-only">股市風雲</h1>
+      <div class="title-menu" id="title-menu"></div>
+    </div>
+    <div class="title-font" id="title-font"></div>
+  </section>
+
+  <!-- 遊戲主畫面 -->
+  <section id="screen-game" class="screen">
+    <header class="topbar">
+      <div class="tb-left">
+        <div class="tb-chapter" id="tb-chapter"></div>
+        <div class="tb-date"><span id="tb-date"></span> <b class="tb-clock" id="tb-clock"></b></div>
+      </div>
+      <div class="tb-stats" id="tb-stats"></div>
+      <div class="tb-controls">
+        <button class="btn ghost" id="btn-tick" title="往前 5 分鐘（空白鍵）">+5分</button>
+        <button class="btn ghost" id="btn-close" title="快轉到這個盤收盤（C）">收盤</button>
+        <button class="btn ghost" id="btn-next" title="快轉到下一個交易日開盤（D）">下一天</button>
+        <button class="btn ghost" id="btn-week" title="快轉一週（W）">一週</button>
+        <button class="btn ghost" id="btn-month" title="快轉一個月（M）">一月</button>
+        <button class="btn" id="btn-play" title="盤中自動播放（P）">▶ 播放</button>
+        <select id="sel-speed" title="播放速度：現實 1 秒走多少遊戲時間">
+          <option value="1" selected>1 倍（1 秒）</option>
+          <option value="10">10 倍</option>
+          <option value="60">60 倍（1 分）</option>
+          <option value="300">300 倍（5 分）</option>
+          <option value="3000">3000 倍</option>
+          <option value="10000">極快</option>
+        </select>
+        <button class="btn ghost icon" id="btn-menu" title="選單">☰</button>
+      </div>
+    </header>
+
+    <main class="layout" data-mpage="chart">
+      <aside class="panel watch card">
+        <div class="wtop">
+          <div class="wsearch"><input id="in-search" type="search" placeholder="搜尋代號、名稱、產業…" autocomplete="off"></div>
+          <div class="wtabs" id="wtabs">
+            <button class="wtab active" data-f="all">全部</button>
+            <button class="wtab" data-f="tw">台股</button>
+            <button class="wtab" data-f="us">美股</button>
+            <button class="wtab" data-f="sec">類股</button>
+            <button class="wtab" data-f="star">自選</button>
+            <button class="wtab" data-f="hold">持有</button>
+          </div>
+          <div class="whead"><span></span><span>商品</span><span>成交</span><span>漲跌</span><span>成交量</span></div>
+        </div>
+        <div id="index-box"></div>
+        <div id="watchlist"></div>
+      </aside>
+
+      <section class="center">
+        <div class="stock-head card" id="stock-head"></div>
+        <!-- 閃電模式：圖表右邊是價格階梯；一般模式：圖表下面是五檔＋下單區 -->
+        <div class="center-main">
+        <div class="chart-card card">
+        <div class="chart-bar">
+          <div class="seg" id="seg-period"><button data-p="T">分時</button><button data-p="D">日</button><button data-p="W">週</button><button data-p="M">月</button></div>
+          <div class="seg" id="seg-lower"><button data-l="vol">量</button><button data-l="kd">KD</button><button data-l="macd">MACD</button><button data-l="rsi">RSI</button></div>
+          <button class="tg" id="tg-boll" title="布林通道（20 日、2 倍標準差）">布林</button>
+          <select id="sel-cmp" title="疊一條比較線"></select>
+          <button class="tg" id="tg-flash" title="切換閃電下單 / 一般下單（停損停利、定期定額在一般下單）">一般下單</button>
+        </div>
+          <div class="chart-wrap">
+            <canvas id="chart"></canvas>
+            <div class="chart-tip" id="chart-tip"></div>
+          </div>
+        </div>
+          <div class="flash-col card" id="flash"></div>
+        </div>
+        <div class="trade-area card">
+          <div class="book" id="book"></div>
+          <div class="trade" id="trade"></div>
+        </div>
+      </section>
+
+      <aside class="side">
+        <div class="side-main card">
+        <div class="tabs">
+          <button class="tab active" data-tab="pos">持股</button>
+          <button class="tab" data-tab="mkt">大盤</button>
+          <button class="tab" data-tab="orders">委託</button>
+          <button class="tab" data-tab="rank">排行</button>
+          <button class="tab" data-tab="news">新聞</button>
+          <button class="tab" data-tab="log">人生</button>
+          <button class="tab" data-tab="years">年表</button>
+        </div>
+        <div class="tab-body" id="tab-pos"></div>
+        <div class="tab-body hidden" id="tab-mkt"></div>
+        <div class="tab-body hidden" id="tab-orders"></div>
+        <div class="tab-body hidden" id="tab-rank"></div>
+        <div class="tab-body hidden" id="tab-news"></div>
+        <div class="tab-body hidden" id="tab-log"></div>
+        <div class="tab-body hidden" id="tab-years"></div>
+        </div>
+        <!-- 大盤走勢小圖（點一下切換台股 / 美股大盤） -->
+        <div class="idx-card card" id="idx-card" title="點一下在主圖看這個指數">
+          <div class="idx-h" id="idx-h"></div>
+          <div class="idx-wrap"><canvas id="idx-chart"></canvas></div>
+        </div>
+      </aside>
+    </main>
+    <!-- 手機版：下方分頁列（桌機不顯示） -->
+    <nav class="mnav" id="mnav">
+      <button data-mp="watch"><i>☰</i>行情</button>
+      <button data-mp="chart" class="on"><i>📈</i>走勢</button>
+      <button data-mp="trade"><i>⚡</i>下單</button>
+      <button data-mp="acct"><i>👤</i>帳戶</button>
+    </nav>
+  </section>
+
+  <!-- 對話 / 事件 -->
+  <div id="dialog" class="overlay hidden">
+    <div class="dlg">
+      <div class="dlg-title" id="dlg-title"></div>
+      <div class="dlg-body" id="dlg-body"></div>
+      <div class="dlg-choices" id="dlg-choices"></div>
+    </div>
+  </div>
+
+  <!-- 一般視窗（章末結算、選單、說明） -->
+  <div id="modal" class="overlay hidden">
+    <div class="mdl" id="mdl"></div>
+  </div>
+
+  <div id="toast"></div>
+</div>
+
+<!-- 核心 -->
+<script src="js/core/util.js?v=20261206g"></script>
+<script src="js/core/data.js?v=20261206g"></script>
+<!-- 內容 -->
+<script src="js/content/stocks.js?v=20261206g"></script>
+<script src="js/content/stocks-tw.js?v=20261206g"></script>
+<script src="js/content/characters.js?v=20261206g"></script>
+<script src="js/content/timeline.js?v=20261206g"></script>
+<script src="js/content/events-2000s.js?v=20261206g"></script>
+<script src="js/content/events-2010s.js?v=20261206g"></script>
+<script src="js/content/events-2020s.js?v=20261206g"></script>
+<!-- 遊戲邏輯 -->
+<script src="js/game/market.js?v=20261206g"></script>
+<script src="js/game/account.js?v=20261206g"></script>
+<script src="js/game/story.js?v=20261206g"></script>
+<script src="js/game/intraday.js?v=20261206g"></script>
+<script src="js/game/book.js?v=20261206g"></script>
+<script src="js/game/life.js?v=20261206g"></script>
+<script src="js/game/rival.js?v=20261206g"></script>
+<script src="js/game/achievements.js?v=20261206g"></script>
+<script src="js/game/challenge.js?v=20261206g"></script>
+<script src="js/game/game.js?v=20261206g"></script>
+<!-- 介面 -->
+<script src="js/ui/chart.js?v=20261206g"></script>
+<script src="js/ui/dialog.js?v=20261206g"></script>
+<script src="js/ui/screens.js?v=20261206g"></script>
+<script src="js/ui/panels.js?v=20261206g"></script>
+<script src="js/ui/hud.js?v=20261206g"></script>
+<script src="js/main.js?v=20261206g"></script>
+</body>
+</html>
