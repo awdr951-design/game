@@ -239,6 +239,7 @@ SL.game = (() => {
     S.ys = { nav: 1, i: G.i0, d: G.date(), y: G.year() };
     S.acct.navHist.push(1);
     S.acct.valHist.push(S.acct.cash);
+    SL.Ext.attach(G); SL.Side.attach(G);
     G.emit('start');
     G.checkEvents();
     const ph = G.phases()[0];
@@ -378,6 +379,8 @@ SL.game = (() => {
     corporateActions();
     marginInterest();
     G.checkEvents();
+    SL.Ext.morning(G);
+    SL.Side.morning(G);
     const ph = G.phases()[0];
     if (ph) openPhase(ph);
     else endDay(); // 沒有任何盤可以交易（例如台股休市、美股還沒開通）：這天直接收盤
@@ -386,12 +389,13 @@ SL.game = (() => {
   // 開盤：定期定額扣款、開盤價成交的委託
   function openPhase(ph) {
     runPlans(ph.mkt);
+    if (ph.mkt === 'TW') SL.Fut.open(G);
     processTick(ph);
   }
 
-  // 收盤：台股要做當沖結算
+  // 收盤：台股要做當沖結算、期貨每日結算
   function endPhase(ph) {
-    if (ph.mkt === 'TW') twSettle();
+    if (ph.mkt === 'TW') { twSettle(); SL.Fut.close(G); }
   }
 
   // 一天結束
@@ -410,6 +414,8 @@ SL.game = (() => {
     updateStress(r);
     autoNews();
     SL.Rival.step(G);
+    SL.Ext.endDay(G);
+    SL.Side.endDay(G);
     SL.Achieve.check(G);
     if (S.researchCD > 0) S.researchCD--;
     if (S.life.stress >= 100 && S.day - S.burnoutDay > 250 && !S.challenge) { S.burnoutDay = S.day; G.queue.push(SL.Story.byId('burnout')); }
@@ -679,6 +685,7 @@ SL.game = (() => {
         G.log(`${why === 'stop' ? '停損' : '停利'}賣出 ${nm(key)}，損益 ${U.money(r.pnl)}`);
       }
     }
+    if (ph.mkt === 'TW' && a.fut) SL.Fut.tick(G);
   }
 
   // 定期定額：每月扣款日（或之後第一個交易日）在開盤買進，台股可買零股、手續費最低 1 元
@@ -727,7 +734,7 @@ SL.game = (() => {
     }
     // 3. 違約交割：今天買了台股、收盤時現金不夠交割 → 券商處分股票（今天買的先賣）＋ 7% 違約金
     //    只算今天買股票造成的缺口；房貸等生活開銷造成的負現金是「透支」，由 Life.monthly 收利息
-    const boughtToday = a.trades.filter((t) => t.i === i && t.side === 'B' && t.key.startsWith('TW:') && t.why !== 'dca')
+    const boughtToday = a.trades.filter((t) => t.i === i && t.side === 'B' && t.key.startsWith('TW:') && t.why !== 'dca' && t.why !== 'ipo')
       .reduce((s, t) => s + t.amt, 0);
     if (a.cash < -1 && boughtToday > 0) {
       const short = Math.min(-a.cash, boughtToday);
@@ -954,6 +961,8 @@ SL.game = (() => {
     if (!S) return false;
     G.slot = slot;
     await attach(S);
+    if (S.rival?.v !== 2) SL.Rival.migrate(G);
+    SL.Ext.attach(G); SL.Side.attach(G);
     G.emit('start');
     G.emit('day');
     return true;

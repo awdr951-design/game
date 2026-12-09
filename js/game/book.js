@@ -26,21 +26,40 @@ SL.Book = (() => {
     const P = ID.path(G, key);
     if (!P) return null;
     const tk = G.S.tk, sec = G.S.sec || 0, p = ID.at(P, tk, sec), lot = lotOf(key);
-    const rng = U.rng(ID.hashStr(key) ^ (G.S.day * 7919 + tk * 104729 + sec * 613));
+    const h0 = ID.hashStr(key) ^ Math.imul(G.S.day + 1, 0x9e3779b1);
+    const rng = U.rng(h0 ^ (tk * 104729 + sec * 613));
     const { up, dn } = limits(G, key);
-    // 這格平均每檔的掛單量（張或股）
-    const base = Math.max(1, (P.v[tk] / lot) * 0.35);
-    const qty = (i) => Math.max(1, Math.round(base * (0.35 + rng() * 1.3) * (1 + i * 0.3)));
+    // 平均每檔的掛單量（張或股）：用今天平均每 5 分鐘的量，不跟著單一格的爆量跳
+    let vs = 0;
+    for (let t = 0; t <= P.n; t++) vs += P.v[t] || 0;
+    const base = Math.max(1, (vs / (P.n + 1) / lot) * 0.3);
+    // 買賣力道：最近 15 分鐘在漲，委買比較厚；在跌，委賣比較厚；另外每天有自己的偏向
+    const back = ID.at(P, Math.max(0, tk - 3), sec);
+    const trend = U.clamp((p / back - 1) * 60, -0.6, 0.6) + (U.rng(h0 ^ 0x51de)() - 0.5) * 0.5;
+    // 每個價位自己的掛單量：同一個價位整天大致固定（價格移動時不會整排洗牌），每秒小幅增減
+    const levelQty = (px, side, i) => {
+      const cents = Math.round(px * 100);
+      const lr = U.rng(h0 ^ Math.imul(cents + (side === 'b' ? 0 : 7), 0x85ebca6b));
+      let f = Math.exp((lr() + lr() + lr() - 1.5) * 1.3);        // 大小差很多，偶爾有大單
+      if (lr() < 0.12) f *= 2 + lr() * 4;                            // 有人掛一大筆
+      const t = tickOf(key, px);
+      if (Math.abs(px - Math.round(px)) < 1e-6 && t < 1) f *= 1.5 + lr();       // 整數價位常有大單
+      else if (Math.abs(px * 2 - Math.round(px * 2)) < 1e-6 && t < 0.5) f *= 1.2;
+      f *= side === 'b' ? 1 + trend : 1 - trend;
+      f *= 0.8 + i * 0.12;                                           // 越外檔越厚一點
+      f *= 0.85 + rng() * 0.3;                                       // 每秒的變動
+      return Math.max(1, Math.round(base * f));
+    };
 
     const locked = P.lockAt != null && tk >= P.lockAt;
     if (locked && P.lockUp) {
       const bids = [{ px: p, qty: Math.round(base * (30 + rng() * 40)) }];
-      for (let i = 1; i < 5; i++) bids.push({ px: r2(bids[i - 1].px - tickOf(key, bids[i - 1].px - 1e-9)), qty: qty(i) });
+      for (let i = 1; i < 5; i++) { const px = r2(bids[i - 1].px - tickOf(key, bids[i - 1].px - 1e-9)); bids.push({ px, qty: levelQty(px, 'b', i) }); }
       return { bids, asks: [], lot, locked: 'up', up, dn };
     }
     if (locked && P.lockDn) {
       const asks = [{ px: p, qty: Math.round(base * (30 + rng() * 40)) }];
-      for (let i = 1; i < 5; i++) asks.push({ px: r2(asks[i - 1].px + tickOf(key, asks[i - 1].px)), qty: qty(i) });
+      for (let i = 1; i < 5; i++) { const px = r2(asks[i - 1].px + tickOf(key, asks[i - 1].px)); asks.push({ px, qty: levelQty(px, 'a', i) }); }
       return { bids: [], asks, lot, locked: 'dn', up, dn };
     }
     // 最近一筆成交可能在委買一、也可能在委賣一
@@ -53,8 +72,8 @@ SL.Book = (() => {
     const bids = [], asks = [];
     let b = bid1, a = ask1;
     for (let i = 0; i < 5; i++) {
-      if (b >= dn - 1e-9 && b > 0) bids.push({ px: r2(b), qty: qty(i) });
-      if (a <= up + 1e-9) asks.push({ px: r2(a), qty: qty(i) });
+      if (b >= dn - 1e-9 && b > 0) bids.push({ px: r2(b), qty: levelQty(r2(b), 'b', i) });
+      if (a <= up + 1e-9) asks.push({ px: r2(a), qty: levelQty(r2(a), 'a', i) });
       b -= tickOf(key, b - 1e-9); a += tickOf(key, a);
     }
     return { bids, asks, lot, locked: null, up, dn };
@@ -114,5 +133,22 @@ SL.Book = (() => {
     return out;
   }
 
-  return { book, fill, tape, limits, lotOf, tickOf };
+  // 內外盤：今天到現在，往上成交的量算外盤（買方主動）、往下算內盤（賣方主動），平盤各半
+  function inOut(G, key) {
+    if (!G.started(key) || !G.M.has(key, G.S.day) || SL.STOCKS[key]?.index) return null;
+    const P = ID.path(G, key);
+    if (!P) return null;
+    const upto = G.ended(key) ? P.n : G.S.tk;
+    let inn = 0, out = 0;
+    for (let t = 1; t <= upto; t++) {
+      const d = P.p[t] - P.p[t - 1], v = P.v[t] || 0;
+      if (d > 1e-9) out += v; else if (d < -1e-9) inn += v; else { out += v / 2; inn += v / 2; }
+    }
+    const open = P.v[0] || 0, d0 = P.p[0] - P.ref;
+    if (d0 > 1e-9) out += open; else if (d0 < -1e-9) inn += open; else { out += open / 2; inn += open / 2; }
+    const tot = inn + out;
+    return tot > 0 ? { inn, out, pOut: out / tot } : null;
+  }
+
+  return { book, fill, tape, limits, lotOf, tickOf, inOut };
 })();

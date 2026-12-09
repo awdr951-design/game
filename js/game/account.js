@@ -50,10 +50,28 @@ SL.Account = (() => {
     for (const [key, p] of Object.entries(a.dshort || {})) s -= p.qty * (price(key) || 0);
     return s;
   }
-  const value = (a, price) => a.cash + longValue(a, price) + shortValue(a, price) + dshortValue(a, price);
+  // 台指期：每口大台 200 元 / 點、小台 50 元 / 點；保證金帳戶 eq 已含每天收盤結算的損益
+  const FUT = { TX: { mult: 200, fee: 50, name: '大台' }, MTX: { mult: 50, fee: 25, name: '小台' } };
+  const FUT_IDX = 'TW:^TWII';
+  function futValue(a, price) {
+    const f = a.fut;
+    if (!f) return 0;
+    let s = f.eq;
+    const px = price(FUT_IDX);
+    for (const [t, p] of Object.entries(f.pos)) if (p.q) s += p.q * FUT[t].mult * ((px || p.last) - p.last);
+    return s;
+  }
+  function futExposure(a, price) {
+    const f = a.fut;
+    if (!f) return 0;
+    const px = price(FUT_IDX) || 0;
+    return Object.entries(f.pos).reduce((s, [t, p]) => s + Math.abs(p.q) * FUT[t].mult * px, 0);
+  }
+  // a.pend：新股抽籤預扣、還沒拿到股票的錢
+  const value = (a, price) => a.cash + (a.pend || 0) + longValue(a, price) + shortValue(a, price) + dshortValue(a, price) + futValue(a, price);
   // 曝險（多空都算）
   function exposure(a, price) {
-    let s = 0;
+    let s = futExposure(a, price);
     for (const [key, p] of Object.entries(a.pos)) s += p.qty * (price(key) || 0);
     for (const [key, p] of Object.entries(a.shorts || {})) s += p.qty * (price(key) || 0);
     for (const [key, p] of Object.entries(a.dshort || {})) s += p.qty * (price(key) || 0);
@@ -184,5 +202,5 @@ SL.Account = (() => {
   const shortRatio = (s, px) => (s.qty > 0 ? (s.proceeds + s.deposit) / (s.qty * px) : Infinity);
 
   return { rules, create, value, longValue, shortValue, exposure, loans, buy, sell, short, cover, dtShort, dtCover,
-    todayQty, maxBuy, maxShort, longRatio, shortRatio, isUS, isETF, fee };
+    todayQty, maxBuy, maxShort, longRatio, shortRatio, isUS, isETF, fee, FUT, FUT_IDX, futValue, futExposure };
 })();

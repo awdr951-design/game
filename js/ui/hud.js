@@ -45,6 +45,27 @@ SL.HUD = (() => {
   }
 
   // ───────── 頂列 ─────────
+  // 大盤 / 美股指數：今天的盤開始了就跟著跳；還沒開（或沒開通美股）就顯示上一個交易日的收盤
+  const IDX_LABEL = { 'TW:^TWII': '加權指數', 'US:^GSPC': '標普 500' };
+  function idxTicker(key) {
+    const S = G.S, M = G.M;
+    let px, chg;
+    if (G.session(key) >= 0 && G.started(key) && M.has(key, S.day)) { px = G.price(key); chg = G.change(key); }
+    else {
+      const j = M.lastIdx(key, S.day - 1);
+      if (j < 0) return '';
+      px = M.close(key, j); chg = M.change(key, j);
+    }
+    const d = U.dir(chg), diff = px - px / (1 + chg);
+    const live = G.isOpen(key);
+    const name = S.mode === 'hidden' ? SL.stockName(key, S.mode) : IDX_LABEL[key] || SL.stockName(key, S.mode);
+    const can = G.indices().includes(key);
+    const arrow = chg > 0 ? '▲' : chg < 0 ? '▼' : '';
+    return `<div class="st idx ${can ? 'link' : ''}" ${can ? `data-idx="${key}"` : ''}
+      title="${U.esc(name)} ${arrow}${U.price(Math.abs(diff))} 點（${U.pct(chg)}）${live ? '・盤中' : '・上一個交易日收盤'}${can ? '\n點一下看走勢' : '\n開通美股複委託後可以看走勢'}">
+      <label>${U.esc(name)}${live ? '<i class="live-dot"></i>' : ''}</label>
+      <b class="${d}">${U.price(px)}</b><span class="${d}">${arrow}${U.pct(Math.abs(chg), 2, false)}</span></div>`;
+  }
   function renderTop() {
     const S = G.S, L = S.life, a = S.acct;
     const ch = S.challenge && SL.CHALLENGES.find((c) => c.id === S.challenge.id);
@@ -57,14 +78,14 @@ SL.HUD = (() => {
     const prog = (S.day - G.i0) / Math.max(1, G.i1 - G.i0);
     const stressCls = L.stress >= 80 ? 'hot' : L.stress >= 50 ? 'warm' : '';
     const progLabel = ch ? (G.latest() ? '挑戰結束' : `挑戰進度 ${Math.round(prog * 100)}%`) : G.latest() ? '已追上今天' : `追上今天 ${Math.round(prog * 100)}%`;
-    $('#tb-stats').innerHTML = `
+    $('#tb-stats').innerHTML = `${SL.INDICES.map(idxTicker).join('')}<i class="st-sep"></i>
       <div class="st" title="帳戶淨值與累計報酬（不含薪水入金）"><label>帳戶</label><b>${U.money(v)}</b><span class="${U.dir(G.ret())}">${U.pct(G.ret(), 1)}</span></div>
       <div class="st" title="今年報酬 / 台股大盤"><label>今年</label><b class="${U.dir(yr)}">${U.pct(yr, 1)}</b><span class="dim">大盤 <span class="${U.dir(yb)}">${U.pct(yb, 1)}</span></span></div>
       <div class="st"><label>現金</label><b class="${a.cash < 0 ? 'down' : ''}">${U.money(a.cash)}</b></div>
-      <div class="st"><label>身家</label><b>${U.money(G.wealth())}</b></div>
+      <div class="st wealth"><label>身家</label><b>${U.money(G.wealth())}</b></div>
       <div class="st bar ${stressCls}" title="壓力：虧損、回撤與槓桿會增加，空手或休息會下降。爆表會出事。">
         <label>壓力</label><i><em style="width:${L.stress}%"></em></i></div>
-      <div class="st" title="名聲：影響年終獎金"><label>名聲</label><b>${Math.round(L.rep)}</b></div>
+      <div class="st rep" title="名聲：影響年終獎金"><label>名聲</label><b>${Math.round(L.rep)}</b></div>
       <div class="st prog" title="時間進度"><label>${progLabel}</label><i><em style="width:${prog * 100}%"></em></i></div>`;
   }
 
@@ -200,8 +221,9 @@ SL.HUD = (() => {
   function renderTrade() {
     const S = G.S, key = S.sel, box = $('#trade');
     if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return updateTradeNums();
+    if (key === SL.Fut.IDX) return futPanel(box);
     if (SL.STOCKS[key]?.index) {
-      box.innerHTML = '<div class="tr-msg">大盤指數無法直接交易。點左側個股開始下單。</div>';
+      box.innerHTML = '<div class="tr-msg">美股指數無法直接交易。點左側個股開始下單；選「加權指數」可以交易台指期。</div>';
       return;
     }
     const L = S.life, p = G.pos(key), sh = G.short(key), ds = G.dshort(key), lot = A.rules.lot(key);
@@ -358,6 +380,70 @@ SL.HUD = (() => {
     U.toast(txt + fillTxt, r.pnl == null ? 'up' : r.pnl >= 0 ? 'up' : 'down');
   }
 
+  // ───────── 台指期下單（選加權指數時，取代一般下單 / 閃電下單） ─────────
+  let futType = 'TX', futQty = 1;
+  function futPanel(box) {
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    const F = SL.Fut, I = F.info(G), f = I.f, open = G.isOpen(F.IDX);
+    if (!I.types.includes(futType)) futType = 'TX';
+    const spec = F.FUT[futType];
+    const cash = Math.max(0, G.S.acct.cash);
+    const maxN = Math.floor(cash / (I.im(futType) + I.cost(futType, 1)));
+    const sd = I.settle, sdTxt = G.S.mode === 'hidden' ? G.shortDate(sd) : `${+sd.slice(5, 7)}/${+sd.slice(8)}`;
+    const posRows = Object.entries(f.pos).filter(([, p]) => p.q).map(([t, p]) => {
+      const u = I.upnl(t);
+      return `<div class="fut-pos"><span class="${p.q > 0 ? 'up' : 'down'}"><b>${F.FUT[t].name} ${p.q > 0 ? '多' : '空'} ${Math.abs(p.q)} 口</b></span>
+        <span class="dim">均價 ${U.price(p.avg)}</span><b class="${U.dir(u)}">${u >= 0 ? '+' : ''}${U.money(u)}</b>
+        <button class="btn sm ghost" data-fflat="${t}">平倉</button></div>`;
+    }).join('');
+    const r = I.risk, rTxt = Number.isFinite(r) ? U.pct(r, 0, false) : '—';
+    box.innerHTML = `
+      <div class="fut">
+        <div class="fut-h"><b>台指期</b><small>近月・${sdTxt} 結算</small>
+          <span class="fut-px ${U.dir(G.change(F.IDX))}">${U.price(I.mid)}</span></div>
+        <div class="seg fut-type">${I.types.map((t) => `<button data-ft="${t}" class="${futType === t ? 'on' : ''}">${F.FUT[t].name}<small>${F.FUT[t].mult} 元 / 點</small></button>`).join('')}</div>
+        <div class="fut-row"><label>口數 <input class="fut-qty" type="number" min="1" step="1" value="${futQty}"></label>
+          <button class="btn sm" data-fq="1">+1</button><button class="btn sm" data-fq="5">+5</button>
+          <button class="btn sm ghost" data-fq="max" title="現金最多可以開幾口">最大 ${maxN}</button></div>
+        <div class="fut-go">
+          <button class="btn fut-b" data-fgo="1" ${open ? '' : 'disabled'}>買進做多<small>${futQty} 口</small></button>
+          <button class="btn fut-s" data-fgo="-1" ${open ? '' : 'disabled'}>賣出放空<small>${futQty} 口</small></button></div>
+        ${open ? '' : `<div class="tr-closed">⏸ ${G.S.closed ? '今天已收盤，明天 09:00 開盤才能交易' : G.M.has(F.IDX, G.S.day) ? '台股盤中（09:00～13:30）才能交易期貨' : '今天台股休市'}</div>`}
+        <div class="fut-info">
+          <span>每口保證金 <b>${U.money(I.im(futType))}</b>（維持 ${U.money(I.mm(futType))}）</span>
+          <span>指數每動 1 點：<b>${U.money(spec.mult * futQty)}</b></span>
+          <span>契約價值 ${U.money(I.mid * spec.mult * futQty)}・槓桿約 ${(I.mid * spec.mult / I.im(futType)).toFixed(1)} 倍</span>
+          <span>手續費＋期交稅 約 ${U.money(I.cost(futType, futQty))}・市價單滑價 ${F.SLIP} 點</span>
+        </div>
+        <h5>期貨部位</h5>
+        ${posRows || '<div class="dim small">沒有部位。</div>'}
+        ${I.has ? `<div class="fut-acct"><span>保證金權益 <b>${U.money(I.equity)}</b></span><span>所需保證金 ${U.money(I.need)}</span>
+          <span class="${r < 0.5 ? 'down' : r < 0.8 ? 'warn' : ''}" title="權益 ÷ 原始保證金；低於 77% 收盤追繳，低於 25% 盤中砍倉">風險指標 <b>${rTxt}</b></span></div>` : ''}
+        <div class="fut-acct"><span>期貨累計損益 <b class="${U.dir(f.realized - f.fees)}">${U.money(f.realized - f.fees)}</b></span>
+          <label title="每月第三個星期三結算；勾選就自動換到下個月，不勾就平倉"><input type="checkbox" class="fut-roll" ${f.roll ? 'checked' : ''}> 到期自動轉倉</label></div>
+        <div class="dim small">以加權指數成交（不計期現貨價差）。每天收盤結算損益；權益低於維持保證金會追繳，盤中風險指標低於 25% 直接砍倉。</div>
+      </div>`;
+    const ask = box.id === 'flash' ? flashAsk : () => true;
+    $$('[data-ft]', box).forEach((b) => (b.onclick = () => { futType = b.dataset.ft; futPanel(box); }));
+    $('.fut-qty', box).onchange = (e) => { futQty = Math.max(1, Math.floor(+e.target.value || 1)); futPanel(box); };
+    $$('[data-fq]', box).forEach((b) => (b.onclick = () => { const v = b.dataset.fq; futQty = v === 'max' ? Math.max(1, maxN) : futQty + +v; futPanel(box); }));
+    $$('[data-fgo]', box).forEach((b) => (b.onclick = () => {
+      const dir = +b.dataset.fgo;
+      if (!ask(`${dir > 0 ? '買進' : '賣出'} 台指期${spec.name} ${futQty} 口？`)) return;
+      const res = F.trade(G, futType, dir * futQty);
+      if (!res.ok) return U.toast(res.msg, 'bad');
+      U.toast(`${dir > 0 ? '買進' : '賣出'} 台指期${spec.name} ${futQty} 口 @ ${U.price(res.px)}${res.pnl != null ? `，平倉損益 ${U.money(res.pnl)}` : ''}`, dir > 0 ? 'up' : 'down');
+    }));
+    $$('[data-fflat]', box).forEach((b) => (b.onclick = () => {
+      const t = b.dataset.fflat;
+      if (!ask(`平倉台指期${F.FUT[t].name}？`)) return;
+      const res = F.flat(G, t);
+      if (!res.ok) return U.toast(res.msg, 'bad');
+      U.toast(`台指期${F.FUT[t].name}平倉 @ ${U.price(res.px)}，損益 ${U.money(res.pnl)}`, res.pnl >= 0 ? 'up' : 'down');
+    }));
+    $('.fut-roll', box).onchange = (e) => { f.roll = e.target.checked; G.save(); };
+  }
+
   // ───────── 右側：持股 ─────────
   function renderPos() {
     const S = G.S, a = S.acct;
@@ -377,12 +463,19 @@ SL.HUD = (() => {
       return `<tr data-key="${key}"><td>${nm(key)} <i class="tag-s">沖</i></td><td class="r">−${U.int(s.qty)}</td>
         <td class="r">${U.price(G.price(key))}</td><td class="r">${U.money(-mv)}</td><td class="r ${U.dir(pnl)}">${U.money(pnl)}</td></tr>`;
     }).join('');
+    const fpx = G.price(A.FUT_IDX);
+    const futs = Object.entries(a.fut?.pos || {}).filter(([, p]) => p.q).map(([t, p]) => {
+      const u = p.q * A.FUT[t].mult * (fpx - p.avg);
+      return `<tr data-key="${A.FUT_IDX}"><td>台指期${A.FUT[t].name} <i class="tag-${p.q > 0 ? 'm' : 's'}">${p.q > 0 ? '多' : '空'}</i></td>
+        <td class="r">${p.q > 0 ? '' : '−'}${Math.abs(p.q)} 口</td><td class="r">${U.price(fpx)}</td>
+        <td class="r" title="契約價值">${U.money(p.q * A.FUT[t].mult * fpx)}</td><td class="r ${U.dir(u)}">${U.money(u)}</td></tr>`;
+    }).join('');
     const orders = a.orders.length ? `<div class="li dim">還有 ${a.orders.length} 筆限價委託，請看「委託」分頁。</div>` : '';
     const plans = a.plans.map((p) => `<div class="li"><span>每月 ${p.dom} 日　${nm(p.key)}　${U.money(p.amount)}</span><button class="x" data-plan="${p.id}" title="停止">✕</button></div>`).join('');
     const v = G.value(), inv = G.invested(), loans = A.loans(a);
     $('#tab-pos').innerHTML = `
       <table class="tbl"><thead><tr><th>標的</th><th class="r">股數</th><th class="r">現價</th><th class="r">市值</th><th class="r">損益</th></tr></thead>
-      <tbody>${longs + shorts || '<tr><td colspan="5" class="dim c">空手中</td></tr>'}</tbody></table>
+      <tbody>${longs + shorts + futs || '<tr><td colspan="5" class="dim c">空手中</td></tr>'}</tbody></table>
       ${orders}
       ${plans ? `<h5>定期定額</h5>${plans}` : ''}
       <div class="acct">
@@ -393,6 +486,8 @@ SL.HUD = (() => {
         <div><label>已實現</label><b class="${U.dir(a.realized)}">${U.money(a.realized)}</b></div>
         <div><label>領到股息</label><b>${U.money(a.divs)}</b></div>
         <div><label>存款利息</label><b>${U.money(a.interest)}</b></div>
+        ${futs ? `<div><label>期貨權益</label><b>${U.money(A.futValue(a, G.priceFx))}</b></div>` : ''}
+        ${a.pend > 0 ? `<div><label>抽籤預扣</label><b>${U.money(a.pend)}</b></div>` : ''}
         ${a.cash < -1 ? `<div><label>透支</label><b class="down" title="年息 10%，記得賣股票補回來">${U.money(-a.cash)}</b></div>` : ''}
         <div><label>稅費</label><b>${U.money(a.fees)}</b></div>
         ${loans > 0 || a.marginInt > 0 ? `<div><label>融資餘額</label><b>${U.money(loans)}</b></div><div><label>融資利息</label><b>${U.money(a.marginInt)}</b></div>` : ''}
@@ -431,6 +526,44 @@ SL.HUD = (() => {
   let bookTab = 'book';
   // 五檔的量：十萬以上用「萬」，欄位才放得下
   const bq = (q) => (q >= 1e5 ? `${(q / 1e4).toFixed(q >= 1e7 ? 0 : 1)}萬` : U.int(q));
+
+  // 看盤 App 樣式的五檔：上面內外盤比例，左委買（紅）右委賣（綠），量條從價格往外長，最高 / 最低價標 H / L
+  // opt.sel：選中的價格（閃電下單用）；opt.mine：{ b: Map, s: Map } 自己在各價位的掛單
+  function obHTML(key, bk, opt = {}) {
+    const S = G.S, unit = SL.Book.lotOf(key) === 1000 ? '張' : '股', lot = SL.Book.lotOf(key);
+    const ref = G.M.prevClose(key, S.day) || G.price(key);
+    const io = SL.Book.inOut(G, key);
+    const ratio = io
+      ? `<div class="ob-ratio" title="內盤：賣方主動往下成交的量；外盤：買方主動往上成交的量">
+          <i class="in" style="width:${(1 - io.pOut) * 100}%"><span>內盤 ${U.pct(1 - io.pOut, 0, false)}</span></i>
+          <i class="out"><span>外盤 ${U.pct(io.pOut, 0, false)}</span></i></div>`
+      : '<div class="ob-ratio none"><span>內外盤：尚未成交</span></div>';
+    const hl = G.liveBar(key);
+    const mark = (px) => (hl && Math.abs(px - hl.h) < 1e-6 ? '<em class="hl">H</em>' : hl && Math.abs(px - hl.l) < 1e-6 ? '<em class="hl">L</em>' : '');
+    const max = Math.max(1, ...bk.bids.map((x) => x.qty), ...bk.asks.map((x) => x.qty));
+    const pk2 = (p) => (+p).toFixed(2);
+    const myTag = (m, px) => { const e = m?.get(pk2(px)); return e ? `<sup class="ob-my" title="自己的掛單">${bq(e.qty / lot)}</sup>` : ''; };
+    const sel = opt.sel != null ? pk2(opt.sel) : null;
+    const cell = (lv, side) => {
+      if (!lv) {
+        const t = side === 's' && bk.locked === 'up' ? '漲停鎖死' : side === 'b' && bk.locked === 'dn' ? '跌停鎖死' : '';
+        return `<div class="ob-c ${side} empty">${t ? `<span class="lk">${t}</span>` : ''}</div>`;
+      }
+      const w = Math.max(2, Math.min(100, (lv.qty / max) * 100)), d = U.dir(lv.px / ref - 1);
+      const px = `<b class="${d}">${side === 's' ? mark(lv.px) : ''}${U.price(lv.px)}${side === 'b' ? mark(lv.px) : ''}</b>`;
+      // 量條從價格那一側往外長，數量疊在外側
+      const area = `<span class="qa"><i style="width:${w}%"></i><span class="q">${bq(lv.qty)}${myTag(side === 'b' ? opt.mine?.b : opt.mine?.s, lv.px)}</span></span>`;
+      return `<div class="ob-c ${side} ${sel === pk2(lv.px) ? 'sel' : ''}" data-px="${lv.px}" title="${opt.tip || '點一下帶入價格'}">
+        ${side === 'b' ? area + px : px + area}</div>`;
+    };
+    const sum = (arr) => arr.reduce((s, x) => s + x.qty, 0);
+    return `${ratio}
+      <div class="ob">
+        <div class="ob-h b"><span>委買量</span><span>買價</span></div><div class="ob-h s"><span>賣價</span><span>委賣量</span></div>
+        ${[0, 1, 2, 3, 4].map((i) => cell(bk.bids[i], 'b') + cell(bk.asks[i], 's')).join('')}
+        <div class="ob-f b"><span>${bq(sum(bk.bids))}</span><small>合計（${unit}）</small></div><div class="ob-f s"><small>合計（${unit}）</small><span>${bq(sum(bk.asks))}</span></div>
+      </div>`;
+  }
   function renderBook() {
     const S = G.S, key = S.sel, box = $('#book');
     if (SL.STOCKS[key]?.index) { box.innerHTML = '<div class="dim small pad">大盤沒有五檔。</div>'; return; }
@@ -448,29 +581,18 @@ SL.HUD = (() => {
       if (!bk) {
         body = `<div class="dim small pad">${G.started(key) ? '已收盤' : '尚未開盤'}　參考價 ${U.price(G.started(key) ? G.price(key) : G.M.prevClose(key, S.day) || G.price(key))}</div>`;
       } else {
-        const ref = G.M.prevClose(key, S.day) || G.price(key);
-        const max = Math.max(1, ...bk.bids.map((x) => x.qty), ...bk.asks.map((x) => x.qty));
-        const cell = (lv, side) => lv
-          ? `<div class="bk-cell ${side}" data-px="${lv.px}" title="點一下帶入限價"><i style="width:${Math.min(100, (lv.qty / max) * 100)}%"></i>
-              ${side === 'bid' ? `<span class="q">${bq(lv.qty)}</span><b class="${U.dir(lv.px / ref - 1)}">${U.price(lv.px)}</b>`
-                : `<b class="${U.dir(lv.px / ref - 1)}">${U.price(lv.px)}</b><span class="q">${bq(lv.qty)}</span>`}</div>`
-          : `<div class="bk-cell empty ${side}">${side === 'ask' && bk.locked === 'up' ? '漲停' : side === 'bid' && bk.locked === 'dn' ? '跌停' : ''}</div>`;
-        const sum = (arr) => arr.reduce((s, x) => s + x.qty, 0);
-        body = `<div class="bk-head"><span>委買（${unit}）</span><span>委賣（${unit}）</span></div>
-          ${[0, 1, 2, 3, 4].map((i) => `<div class="bk-row">${cell(bk.bids[i], 'bid')}${cell(bk.asks[i], 'ask')}</div>`).join('')}
-          <div class="bk-foot"><span>${bq(sum(bk.bids))}</span><span class="dim">${bk.locked === 'up' ? '漲停鎖死' : bk.locked === 'dn' ? '跌停鎖死' : '合計'}</span><span>${bq(sum(bk.asks))}</span></div>`;
+        body = obHTML(key, bk, { tip: '點一下帶入限價' });
       }
     }
     box.innerHTML = head + body;
     $$('.bk-tabs button', box).forEach((b) => (b.onclick = () => { bookTab = b.dataset.b; renderBook(); }));
-    $$('.bk-cell[data-px]', box).forEach((c) => (c.onclick = () => { priceType = 'limit'; limitPx = +c.dataset.px; renderTrade(); }));
+    $$('.ob-c[data-px]', box).forEach((c) => (c.onclick = () => { priceType = 'limit'; limitPx = +c.dataset.px; renderTrade(); }));
   }
 
   // ───────── 右側：閃電下單 ─────────
-  // 中間一排價格（現價灰底、跟著跳），左邊點委買欄 = 在那個價位買進、右邊點委賣欄 = 賣出；
-  // 自己的掛單顯示在最外側，點一下就刪單。滾輪上下捲價位，「置中」回到現價。
-  let flashOff = 0, flashLock = false, flashConfirm = U.store.get('stocklife.flashConfirm') ?? true;
-  const flashRows = () => (isPhone() ? 6 : 10); // 現價上下各幾檔（手機少一點，下單按鈕才不用捲）
+  // 上面是看盤 App 樣式的五檔（左委買、右委賣）；點任一檔把價格選起來，− / ＋ 可以往外調到五檔以外，
+  // 再按「買進 @價」或「賣出 @價」掛單。自己的掛單列在下面，點 ✕ 刪單。
+  let flashPx = null, flashLock = false, flashConfirm = U.store.get('stocklife.flashConfirm') ?? true;
   const pk = (p) => (+p).toFixed(2);
 
   function flashSides() {
@@ -520,88 +642,74 @@ SL.HUD = (() => {
     if (!box || !document.body.classList.contains('flash-ui')) return;
     if (document.activeElement?.id === 'fl-qty') return; // 正在輸入數量時不要重畫，不然會被洗掉
     const nm = SL.stockName(key, S.mode);
-    if (SL.STOCKS[key]?.index) { box.innerHTML = '<div class="dim small pad">大盤不能下單，先在左邊選一檔股票。</div>'; return; }
+    if (key === SL.Fut.IDX) return futPanel(box);
+    if (SL.STOCKS[key]?.index) { box.innerHTML = '<div class="dim small pad">美股指數不能下單，先在左邊選一檔股票；選「加權指數」可以交易台指期。</div>'; return; }
     const lot = A.rules.lot(key), unit = lot === 1000 ? '張' : '股';
     const tick = (p) => SL.Book.tickOf(key, p);
     const up1 = (p) => +(p + tick(p)).toFixed(4), dn1 = (p) => +(p - tick(p - 1e-9)).toFixed(4);
     const cur = G.price(key) || 0;
-    const ref = G.M.prevClose(key, S.day) || cur;
     const { up, dn } = SL.Book.limits(G, key);
-    // 中心價：現價對齊到升降單位，再加上捲動的檔數
-    let center = Math.round(cur / tick(cur)) * tick(cur);
-    for (let k = 0; k < Math.abs(flashOff); k++) center = flashOff > 0 ? Math.min(up, up1(center)) : Math.max(dn, dn1(center));
-    const prices = [center];
-    for (let k = 0; k < flashRows(); k++) { const p = up1(prices[0]); if (p > up + 1e-9) break; prices.unshift(p); }
-    for (let k = 0; k < flashRows(); k++) { const p = dn1(prices[prices.length - 1]); if (p < dn - 1e-9 || p <= 0) break; prices.push(p); }
-
-    // 五檔與自己的掛單，用價格對應
     const bk = SL.Book.book(G, key);
-    const bidQ = new Map(), askQ = new Map();
-    if (bk) { bk.bids.forEach((x) => bidQ.set(pk(x.px), x.qty)); bk.asks.forEach((x) => askQ.set(pk(x.px), x.qty)); }
+    // 選中的價格：沒選過就用委買一（沒有五檔就用現價），並限制在漲跌停之內
+    if (flashPx == null) flashPx = bk?.bids[0]?.px ?? Math.round(cur / tick(cur)) * tick(cur);
+    flashPx = Math.min(up, Math.max(dn, flashPx));
+
+    // 自己的掛單，用價格對應
     const mine = { b: new Map(), s: new Map() };
+    const myList = [];
     for (const o of S.acct.orders) {
       if (o.key !== key || o.why === 'forced') continue;
-      const m = ['B', 'C', 'DC'].includes(o.side) ? mine.b : mine.s;
+      const isB = ['B', 'C', 'DC'].includes(o.side);
+      const m = isB ? mine.b : mine.s;
       const k = pk(o.limit), e = m.get(k) || { qty: 0, ids: [] };
       e.qty += o.qty; e.ids.push(o.id); m.set(k, e);
+      myList.push(o);
     }
-    const curK = pk(Math.round(cur / tick(cur)) * tick(cur));
-    const maxQ = Math.max(1, ...bidQ.values(), ...askQ.values());
-    const bar = (q, side) => (q ? `<i class="fl-bar ${side}" style="width:${Math.min(100, (q / maxQ) * 100)}%"></i>` : '');
-    const myCell = (e, side) => (e ? `<td class="fl-my ${side} has" data-cancel="${side}" title="點一下刪單">${bq(e.qty / lot)}<small>✕</small></td>` : `<td class="fl-my ${side}"></td>`);
-
-    const rows = prices.map((p) => {
-      const k = pk(p), b = bidQ.get(k), a = askQ.get(k);
-      const lim = Math.abs(p - up) < 1e-6 && up !== Infinity ? '<em class="up">漲停</em>' : Math.abs(p - dn) < 1e-6 && dn > 0 ? '<em class="down">跌停</em>' : '';
-      return `<tr data-px="${k}" class="${k === curK ? 'now' : ''}">
-        ${myCell(mine.b.get(k), 'b')}
-        <td class="fl-q b" data-act="buy" title="在 ${U.price(p)} 掛買單">${bar(b, 'b')}<span>${b ? bq(b) : ''}</span></td>
-        <td class="fl-p ${U.dir(p / ref - 1)}">${U.price(p)}${lim}</td>
-        <td class="fl-q s" data-act="sell" title="在 ${U.price(p)} 掛賣單">${bar(a, 's')}<span>${a ? bq(a) : ''}</span></td>
-        ${myCell(mine.s.get(k), 's')}</tr>`;
-    }).join('');
 
     const lab = LABEL[mode] || LABEL.cash;
     const leftLab = mode === 'short' ? lab[1] : lab[0], rightLab = mode === 'short' ? lab[0] : lab[1];
-    const myTotal = (m) => [...m.values()].reduce((s, e) => s + e.qty, 0);
     const open = G.isOpen(key);
+    const ref = G.M.prevClose(key, S.day) || cur;
+    const book = bk ? obHTML(key, bk, { sel: flashPx, mine, tip: '點一下選這個價格' })
+      : `<div class="dim small pad">${G.started(key) ? '已收盤' : '尚未開盤'}　參考價 ${U.price(G.started(key) ? cur : G.M.prevClose(key, S.day) || cur)}</div>`;
+    const lim = Math.abs(flashPx - up) < 1e-6 && up !== Infinity ? '<em class="up">漲停</em>' : Math.abs(flashPx - dn) < 1e-6 && dn > 0 ? '<em class="down">跌停</em>' : '';
+    const myRows = myList.map((o) => `<div class="fl-ord"><span class="${['B', 'C', 'DC'].includes(o.side) ? 'up' : 'down'}">${G.SIDE_NAME[o.side]}</span>
+      <b>${U.price(o.limit)}</b><span>${bq(o.qty / lot)} ${unit}</span><button class="x" data-cancel="${o.id}" title="刪單">✕</button></div>`).join('');
     box.innerHTML = `
       <div class="fl-head"><b>${nm}</b> <span class="fl-code">${SL.stockCode(key, S.mode)}</span>
         <span class="fl-time">${open ? G.clock().time : G.S.closed ? '已收盤（可預掛明天）' : '未開盤（可預掛）'}</span></div>
       <div class="fl-modes">${['cash', 'margin', 'short', 'dt'].map((m) =>
         `<button class="btn sm ${mode === m ? 'primary' : 'ghost'}" data-fmode="${m}">${{ cash: '現股', margin: '融資', short: '融券', dt: '當沖' }[m]}</button>`).join('')}</div>
-      <table class="fl-tbl">
-        <thead><tr><th>我的買單</th><th class="b">${leftLab}▼</th><th>價格</th><th class="s">${rightLab}▲</th><th>我的賣單</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
+      ${book}
+      <div class="fl-px">
+        <button class="btn sm ghost" data-tk="-1" title="降一檔">−</button>
+        <b class="${U.dir(flashPx / ref - 1)}">${U.price(flashPx)}${lim}</b>
+        <button class="btn sm ghost" data-tk="1" title="升一檔">＋</button>
+        <button class="btn sm ghost" id="fl-center" title="回到委買一">現價</button>
+      </div>
       <div class="fl-bar-row">
         <label>數量 <input id="fl-qty" type="number" min="1" step="1" value="${Math.max(1, Math.round(qty / lot))}"> ${unit}</label>
-        <button class="btn sm ${flashLock ? 'primary' : 'ghost'}" id="fl-lock" title="上鎖後不能下單、刪單，只看盤">${flashLock ? '🔒 已上鎖' : '🔓'}</button>
+        <button class="btn sm ${flashLock ? 'primary' : 'ghost'}" id="fl-lock" title="上鎖後不能下單、刪單，只看盤">${flashLock ? '🔒' : '🔓'}</button>
         <button class="btn sm ${flashConfirm ? 'primary' : 'ghost'}" id="fl-confirm" title="下單 / 刪單前先跳確認視窗">確認${flashConfirm ? '開' : '關'}</button>
       </div>
-      <div class="fl-bar-row">
+      <div class="fl-go">
+        <button class="btn fl-lim b" id="fl-lb">${leftLab}<small>@ ${U.price(flashPx)}</small></button>
+        <button class="btn fl-lim s" id="fl-ls">${rightLab}<small>@ ${U.price(flashPx)}</small></button>
         <button class="btn fl-mkt b" id="fl-mb">市價${leftLab}</button>
-        <button class="btn sm ghost fl-step" data-step="5" title="往上捲 5 檔">▲</button>
-        <button class="btn sm ghost" id="fl-center" title="回到現價">置中</button>
-        <button class="btn sm ghost fl-step" data-step="-5" title="往下捲 5 檔">▼</button>
-        <button class="btn sm ghost" id="fl-delall" title="刪除這檔全部掛單">全刪</button>
         <button class="btn fl-mkt s" id="fl-ms">市價${rightLab}</button>
       </div>
-      <div class="dim small fl-total">掛單合計：買 ${bq(myTotal(mine.b) / lot)}・賣 ${bq(myTotal(mine.s) / lot)} ${unit}　｜　滾輪或 ▲▼ 捲動價位</div>`;
+      <div class="fl-orders"><div class="fl-oh"><span>我的掛單</span>${myList.length ? '<button class="btn sm ghost" id="fl-delall">全刪</button>' : ''}</div>
+        ${myRows || '<div class="dim small">沒有掛單。點上面的價格，再按買進或賣出就會掛在那個價位。</div>'}</div>`;
 
     // 事件
-    box.querySelector('.fl-tbl tbody').onclick = (e) => {
-      const td = e.target.closest('td'), tr = e.target.closest('tr');
-      if (!td || !tr) return;
-      const px = +tr.dataset.px;
-      if (td.dataset.cancel) {
-        const e2 = (td.dataset.cancel === 'b' ? mine.b : mine.s).get(tr.dataset.px);
-        if (e2) flashCancel(e2.ids, `${U.price(px)} 的${td.dataset.cancel === 'b' ? '買' : '賣'}單 ${bq(e2.qty / lot)} ${unit}`);
-      } else if (td.dataset.act || td.classList.contains('fl-my')) {
-        const isBuy = td.dataset.act ? td.dataset.act === 'buy' : td.classList.contains('b');
-        flashLimit(isBuy, px);
-      }
-    };
+    $$('.ob-c[data-px]', box).forEach((c) => (c.onclick = () => { flashPx = +c.dataset.px; renderFlash(); }));
+    $$('[data-tk]', box).forEach((b) => (b.onclick = () => { flashPx = +b.dataset.tk > 0 ? up1(flashPx) : dn1(flashPx); renderFlash(); }));
+    $('#fl-lb', box).onclick = () => flashLimit(true, flashPx);
+    $('#fl-ls', box).onclick = () => flashLimit(false, flashPx);
+    $$('[data-cancel]', box).forEach((b) => (b.onclick = () => {
+      const o = myList.find((x) => String(x.id) === b.dataset.cancel);
+      if (o) flashCancel([o.id], `${U.price(o.limit)} 的${G.SIDE_NAME[o.side]}單 ${bq(o.qty / lot)} ${unit}`);
+    }));
     $$('[data-fmode]', box).forEach((b) => (b.onclick = () => {
       const m = b.dataset.fmode;
       if ((m === 'margin' || m === 'short') && !G.canMargin(key)) return U.toast('這檔不能融資融券', 'bad');
@@ -611,11 +719,10 @@ SL.HUD = (() => {
     $('#fl-qty', box).onchange = (e) => { qty = Math.max(1, Math.floor(+e.target.value || 1)) * lot; renderTrade(); renderFlash(); };
     $('#fl-lock', box).onclick = () => { flashLock = !flashLock; renderFlash(); };
     $('#fl-confirm', box).onclick = () => { flashConfirm = !flashConfirm; U.store.set('stocklife.flashConfirm', flashConfirm); renderFlash(); };
-    $('#fl-center', box).onclick = () => { flashOff = 0; renderFlash(); };
-    $$('.fl-step', box).forEach((b) => (b.onclick = () => { flashOff += +b.dataset.step; renderFlash(); }));
+    $('#fl-center', box).onclick = () => { flashPx = null; renderFlash(); };
     $('#fl-mb', box).onclick = () => flashMarket(true);
     $('#fl-ms', box).onclick = () => flashMarket(false);
-    $('#fl-delall', box).onclick = () => flashCancel([...mine.b.values(), ...mine.s.values()].flatMap((e) => e.ids), `${nm} 全部掛單`);
+    if ($('#fl-delall', box)) $('#fl-delall', box).onclick = () => flashCancel(myList.map((o) => o.id), `${nm} 全部掛單`);
   }
 
   // ───────── 右側：委託 ─────────
@@ -790,6 +897,133 @@ SL.HUD = (() => {
       <tbody>${rows || '<tr><td colspan="6" class="dim c">第一年還沒結束。</td></tr>'}</tbody></table>`;
   }
 
+  // ───────── 右側：號子（每月任務、散戶排行、明牌追蹤） ─────────
+  let gangPer = 'm';
+  function renderClub() {
+    const S = G.S, X = SL.Ext;
+    const box = $('#tab-club');
+    if (S.challenge) { box.innerHTML = '<div class="dim c pad">挑戰模式沒有號子活動。</div>'; return; }
+    const E = X.state(G), nm = (k) => SL.stockName(k, S.mode);
+    const mis = X.missions(G);
+    const misRows = mis.map((r) => `<div class="mis ${r.ok ? 'ok' : ''}"><i>${r.ok ? '✔' : '○'}</i><span>${U.esc(r.title)}<small>${U.esc(r.txt)}</small></span></div>`).join('');
+    const rows = X.board(G, gangPer).map((r, j) => {
+      const h = r.id === 'me' ? null : X.holdingOf(G, r.id);
+      return `<div class="gang ${r.id === 'me' ? 'me' : ''} ${j === 0 ? 'top' : ''}"><em>${j + 1}</em><span class="gn">${U.esc(r.name)}<small>${U.esc(r.style)}</small></span>
+        <span class="gh">${h ? `<a data-key="${h}">${nm(h)}</a>` : r.id === 'me' ? '' : '<span class="dim">空手</span>'}</span>
+        <b class="${U.dir(r.ret)}">${U.pct(r.ret, 1)}</b></div>`;
+    }).join('');
+    const T = E.tips, day = S.closed ? S.day : S.day - 1;
+    const md = (d) => (S.mode === 'hidden' ? G.shortDate(d) : d.slice(5).replace('-', '/'));
+    const tipRow = (t, open) => {
+      const f = open ? (day >= t.d ? G.M.ret(t.key, t.d - 1, day) : 0) : t.f;
+      return `<div class="tipr"><span><b>${X.SRC_NAME[t.src]}</b>${t.bull ? '看好' : '唱衰'} <a data-key="${t.key}">${nm(t.key)}</a>${t.followed ? '<small class="warn">有跟</small>' : ''}
+        <small class="dim">${md(t.date)}${open ? `・${md(G.date(t.due))} 揭曉` : ''}</small></span>
+        <b class="${U.dir(f)}">${U.pct(f, 1)}${open ? '' : t.hit ? ' ✔' : ' ✘'}</b></div>`;
+    };
+    const acc = Object.keys(X.SRC_NAME).filter((k) => T.rec[k]?.n).map((k) => `<span>${X.SRC_NAME[k]} <b>${T.rec[k].hit}/${T.rec[k].n}</b></span>`).join('');
+    const opt = (k, t) => `<label><input type="checkbox" data-opt="${k}" ${E.opt[k] ? 'checked' : ''}> ${t}</label>`;
+    box.innerHTML = `
+      <h5>${+E.mis?.m.slice(5, 7) || ''} 月任務 <small class="dim">每項 ${U.money(X.reward(G))}，全部完成再加碼</small></h5>
+      ${misRows || '<div class="dim small">下個月開始。</div>'}
+      <h5>號子排行 <span class="mk-ex">${[['m', '本月'], ['y', '今年'], ['all', '累計']].map(([v, t]) => `<button data-per="${v}" class="${gangPer === v ? 'on' : ''}">${t}</button>`).join('')}</span></h5>
+      ${rows}
+      <h5>明牌追蹤 <small class="dim">十個交易日後揭曉</small></h5>
+      ${T.open.map((t) => tipRow(t, true)).join('') || '<div class="dim small">目前沒有追蹤中的明牌。</div>'}
+      ${acc ? `<div class="tip-acc">命中率　${acc}</div>` : ''}
+      ${T.done.slice(0, 8).map((t) => tipRow(t, false)).join('')}
+      <div class="club-opt">${opt('tips', '明牌')}${opt('life', '生活事件')}${opt('report', '月報')}</div>`;
+    $$('#tab-club [data-key]').forEach((a) => (a.onclick = () => select(a.dataset.key)));
+    $$('#tab-club [data-per]').forEach((b) => (b.onclick = () => { gangPer = b.dataset.per; renderClub(); }));
+    $$('#tab-club [data-opt]').forEach((c) => (c.onchange = () => { E.opt[c.dataset.opt] = c.checked; G.save(); }));
+  }
+
+  // ───────── 右側：副業（新股抽籤、代操、股東會紀念品） ─────────
+  function renderSide() {
+    const S = G.S, box = $('#tab-side');
+    if (S.challenge) { box.innerHTML = '<div class="dim c pad">挑戰模式沒有副業。</div>'; return; }
+    const SD = SL.Side, X = SD.state(G), I = X.ipo, Gf = X.gift, C = X.cli;
+    const nm = (k) => SL.stockName(k, S.mode);
+    const link = (k) => (G.available(k) ? `<a data-key="${k}">${nm(k)}</a>` : `<b>${nm(k)}</b>`);
+    const md = (i) => { const d = G.date(Math.min(i, G.data.dates.length - 1)); return S.mode === 'hidden' ? G.shortDate(d) : `${+d.slice(5, 7)}/${+d.slice(8)}`; };
+    const ym = (d) => (S.mode === 'hidden' ? G.shortDate(d) : d.slice(0, 7).replace('-', '/'));
+
+    // 新股抽籤
+    const act = I.apps.filter((ap) => ['open', 'applied', 'won'].includes(ap.st));
+    const actRows = act.map((ap) => {
+      const st = ap.st === 'open'
+        ? `<button class="btn sm primary" data-ipo="${ap.key}" ${G.spendable() >= ap.px * 1000 + 20 ? '' : 'disabled title="現金不足"'}>申購</button><small class="dim">${md(ap.dd)} 截止</small>`
+        : ap.st === 'applied' ? `<span class="warn">已申購</span><small class="dim">${md(ap.s - 3)} 抽籤</small>`
+          : `<span class="up">🎉 中籤</span><small class="dim">${md(ap.s)} 掛牌</small>`;
+      return `<div class="ipo"><span>${link(ap.key)}<small>承銷價 ${U.price(ap.px)}・${SD.heat(ap.hint)}・中籤率約 ${U.pct(ap.rate, ap.rate < 0.01 ? 1 : 0, false)}</small></span><span class="ipo-st">${st}</span></div>`;
+    }).join('');
+    const past = I.apps.filter((ap) => ['done', 'lost', 'listed'].includes(ap.st)).slice(-6).reverse().map((ap) =>
+      `<div class="ipo past"><span>${link(ap.key)}<small>承銷價 ${U.price(ap.px)}${ap.first ? `・首日收 ${U.price(ap.first)}` : ''}</small></span>
+        <span class="ipo-st">${ap.st === 'lost' ? '<span class="dim">沒中</span>' : ap.gain != null ? `<b class="${U.dir(ap.gain)}">中籤 ${ap.gain >= 0 ? '+' : ''}${U.money(ap.gain)}</b>` : '<span class="up">中籤</span>'}</span></div>`).join('');
+
+    // 代操
+    const aum = C.list.reduce((s, c) => s + c.v, 0);
+    const cliRows = C.list.map((c) => {
+      const r = c.v / c.amt0 - 1;
+      return `<div class="cli"><span><b>${U.esc(c.n)}</b><small>${ym(c.d)} 起・${c.mf ? `管理費 ${U.pct(c.mf, 0, false)}＋` : ''}分紅 ${U.pct(c.pf, 0, false)}</small></span>
+        <span class="r"><b class="${U.dir(r)}">${U.pct(r, 1)}</b><small>${U.money(c.v)}／本金 ${U.money(c.amt0)}</small></span>
+        <button class="x" data-cli="${c.id}" title="解約，把錢退給客戶">✕</button></div>`;
+    }).join('');
+    const cliPast = C.hist.slice(0, 4).map((h) => `<div class="cli past"><span>${U.esc(h.n)}<small>${ym(h.d0)}～${ym(h.d1)}・${h.why}</small></span>
+      <b class="${U.dir(h.v / h.amt0 - 1)}">${U.pct(h.v / h.amt0 - 1, 1)}</b></div>`).join('');
+
+    // 紀念品
+    const day = S.day;
+    const soon = Gf.y === G.year() ? Gf.tab.slice(Gf.tp).filter((x) => x.td - day <= 45).slice(0, 10) : [];
+    const soonRows = soon.map((x) => {
+      const it = SD.GIFT[x.item], held = (S.acct.pos[x.key]?.qty || 0) >= 1;
+      return `<div class="gft"><span>${link(x.key)}<small class="r${it.r}">${it.n}</small></span><span class="dim">${md(x.td)} 過戶</span><span>${held ? '<b class="up">✔ 會拿到</b>' : ''}</span></div>`;
+    }).join('');
+    const pend = Gf.pend.map((p) => `<span class="chip">${nm(p.key)}・${SD.GIFT[p.item].n}</span>`).join('');
+    const kinds = Object.keys(Gf.got).length;
+    const dup = Object.entries(Gf.got).reduce((s, [id, c]) => s + (c - 1) * SD.GIFT[id].v, 0);
+    const book = Object.entries(SD.CATS).map(([c, cn]) => {
+      const items = SD.GIFTS.filter((x) => x.c === c);
+      const n = items.filter((x) => Gf.got[x.id]).length;
+      return `<div class="gcat ${Gf.sets[c] ? 'full' : ''}"><label>${cn} <small>${n}/${items.length}${Gf.sets[c] ? ' ✔' : ''}</small></label>
+        <div>${items.map((x) => `<i class="gi r${x.r} ${Gf.got[x.id] ? 'got' : ''}" title="${x.n}${x.r === 2 ? '（稀有）' : ''}">${Gf.got[x.id] ? x.n + (Gf.got[x.id] > 1 ? ` ×${Gf.got[x.id]}` : '') : '？'}</i>`).join('')}</div></div>`;
+    }).join('');
+    const opt = (k, t) => `<label><input type="checkbox" data-sopt="${k}" ${X.opt[k] ? 'checked' : ''}> ${t}</label>`;
+
+    box.innerHTML = `
+      <h5>新股抽籤 <small class="dim">申購 ${I.n} 次・中籤 ${I.won} 次${I.won ? `・首日價差合計 ${U.money(I.gain)}` : ''}</small>
+        ${act.filter((ap) => ap.st === 'open').length > 1 ? '<button class="btn sm ghost" id="ipo-all">全部申購</button>' : ''}</h5>
+      ${actRows || '<div class="dim small">目前沒有可以抽的新股。有新股要掛牌時會通知你。</div>'}
+      ${past}
+      <h5>代操客戶 <small class="dim">規模 ${U.money(aum)}・累計收入 ${U.money(C.fees)}</small></h5>
+      ${cliRows || `<div class="dim small">${S.life.rep >= 50 && S.life.years.length ? '還沒有客戶。績效好的話，會有人來找你。' : '名聲 50 以上、過完第一年之後，會有親友來找你代操。'}</div>`}
+      ${cliPast}
+      <h5>股東會紀念品 <small class="dim">收集 ${kinds}/${SD.GIFTS.length} 種</small>
+        ${dup ? `<button class="btn sm ghost" id="gift-sell" title="重複的賣給收購阿伯">賣掉重複的（${U.money(dup)}）</button>` : ''}</h5>
+      ${soonRows ? `<div class="dim small">接下來的最後過戶日（收盤時持有 1 股就能領）：</div>${soonRows}` : `<div class="dim small">${G.date() < `${G.year()}-03-01` ? '每年 3 月公布今年的紀念品。' : '今年的最後過戶日都過了。'}</div>`}
+      ${pend ? `<div class="gpend">等著收：${pend}</div>` : ''}
+      ${book}
+      <div class="club-opt">${opt('ipo', '抽籤通知')}${opt('gift', '紀念品季')}${opt('cli', '代操邀約')}</div>`;
+    $$('#tab-side [data-key]').forEach((a) => (a.onclick = () => select(a.dataset.key)));
+    $$('#tab-side [data-ipo]').forEach((b) => (b.onclick = () => {
+      const ap = I.apps.find((x) => x.key === b.dataset.ipo && x.st === 'open');
+      const r = ap && SD.apply(G, ap);
+      if (r && !r.ok) U.toast(r.msg, 'bad');
+      renderSide();
+    }));
+    if ($('#ipo-all')) $('#ipo-all').onclick = () => {
+      let n = 0;
+      for (const ap of I.apps.filter((x) => x.st === 'open')) if (SD.apply(G, ap).ok) n++;
+      if (!n) U.toast('現金不足，沒有申購成功', 'bad');
+      renderSide();
+    };
+    $$('#tab-side [data-cli]').forEach((b) => (b.onclick = () => {
+      if (!window.confirm('結束這個代操合約，把錢退給客戶？')) return;
+      SD.endClient(G, b.dataset.cli); renderSide();
+    }));
+    if ($('#gift-sell')) $('#gift-sell').onclick = () => { SD.sellDup(G); renderSide(); };
+    $$('#tab-side [data-sopt]').forEach((c) => (c.onchange = () => { X.opt[c.dataset.sopt] = c.checked; G.save(); }));
+  }
+
   // ───────── 手機版：一次只顯示一頁（行情 / 走勢 / 下單 / 帳戶） ─────────
   const isPhone = () => window.matchMedia('(max-width: 700px)').matches;
   function setPage(p) {
@@ -803,7 +1037,7 @@ SL.HUD = (() => {
   function select(key) {
     if (isPhone() && ['watch', 'acct'].includes($('.layout').dataset.mpage)) setPage('chart');
     G.S.sel = key;
-    flashOff = 0;
+    flashPx = null;
     const p = G.pos(key), sh = G.short(key);
     qty = sh && mode === 'short' ? sh.qty : p ? p.qty : A.rules.lot(key) === 1000 ? 1000 : 10;
     limitPx = G.price(key);
@@ -839,7 +1073,7 @@ SL.HUD = (() => {
     lastSlow = now;
     renderWatch();
     const t = activeTab();
-    ({ pos: renderPos, mkt: renderMarket, orders: renderOrders, rank: renderRank, news: renderNews, log: renderLog, years: renderYears })[t]?.();
+    ({ pos: renderPos, mkt: renderMarket, orders: renderOrders, rank: renderRank, news: renderNews, log: renderLog, years: renderYears, club: renderClub, side: renderSide })[t]?.();
   }
 
   function bind() {
@@ -878,6 +1112,10 @@ SL.HUD = (() => {
       renderAll();
     }));
     SL.Chart.bindBar();
+    $('#tb-stats').onclick = (e) => {
+      const t = e.target.closest('[data-idx]');
+      if (t) { if (isPhone()) setPage('chart'); select(t.dataset.idx); }
+    };
     $('#idx-card').onclick = () => { if (isPhone()) setPage('chart'); select($('#idx-card').dataset.key || 'TW:^TWII'); };
     $$('#mnav button').forEach((b) => (b.onclick = () => setPage(b.dataset.mp)));
     new ResizeObserver(() => G.S && G.data && renderIdxCard()).observe($('#idx-card'));
@@ -890,11 +1128,12 @@ SL.HUD = (() => {
     };
     setFlashUI(U.store.get('stocklife.flashUI') ?? true);
     $('#tg-flash').onclick = () => { setFlashUI(!document.body.classList.contains('flash-ui')); renderAll(); };
-    // 閃電下單：滾輪上下捲價位
+    // 閃電下單：在選價列上滾輪，一格升降一檔
     $('#flash').addEventListener('wheel', (e) => {
-      if (!e.target.closest('.fl-tbl')) return;
+      if (!e.target.closest('.fl-px') || flashPx == null) return;
       e.preventDefault();
-      flashOff += e.deltaY < 0 ? 1 : -1;
+      const key = G.S.sel, t = (p) => SL.Book.tickOf(key, p);
+      flashPx = e.deltaY < 0 ? +(flashPx + t(flashPx)).toFixed(4) : +(flashPx - t(flashPx - 1e-9)).toFixed(4);
       renderFlash();
     }, { passive: false });
 
