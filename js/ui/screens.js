@@ -36,8 +36,9 @@ SL.Screens = (() => {
       <button class="hot" id="t-chal" style="--i:1" aria-label="挑戰模式"></button>
       <button class="hot" id="t-help" style="--i:2" aria-label="玩法說明"></button>
       ${has ? '<button class="hot cont" id="t-cont" style="--i:3">▶　繼續上次的人生</button>' : ''}`;
-    $('#title-font').innerHTML = fontPicker();
+    $('#title-font').innerHTML = fontPicker() + '<button class="btn sm ghost xf-open" id="t-xfer">📦 搬移存檔（電腦 ↔ 手機）</button>';
     bindFontPicker($('#title-font'));
+    $('#t-xfer').onclick = () => transfer();
     if (has) $('#t-cont').onclick = () => slots('load');
     $('#t-new').onclick = () => slots('new');
     $('#t-chal').onclick = challenges;
@@ -299,6 +300,7 @@ SL.Screens = (() => {
         </div>
         ${G.S.mode === 'hidden' ? '<button class="btn" id="mn-reveal">揭曉真實身分</button>' : ''}
         <button class="btn" id="mn-save">存檔</button>
+        <button class="btn" id="mn-xfer">📦 搬移存檔（電腦 ↔ 手機）</button>
         <button class="btn" id="mn-help">玩法說明</button>
         <button class="btn" id="mn-color">切換漲跌顏色（目前：${document.body.classList.contains('us-color') ? '綠漲紅跌' : '紅漲綠跌'}）</button>
         ${fontPicker()}
@@ -312,6 +314,7 @@ SL.Screens = (() => {
     if ($('#mn-reveal', box)) $('#mn-reveal', box).onclick = revealNow;
     $('#mn-save', box).onclick = () => { G.save(); U.toast('已存檔'); closeModal(); };
     $('#mn-help', box).onclick = help;
+    $('#mn-xfer', box).onclick = () => transfer(menu);
     $('#mn-color', box).onclick = () => {
       document.body.classList.toggle('us-color');
       U.store.set('stocklife.color', document.body.classList.contains('us-color') ? 'us' : 'tw');
@@ -319,6 +322,105 @@ SL.Screens = (() => {
     };
     $('#mn-title', box).onclick = () => { G.save(); title(); };
     bindFontPicker(box, () => SL.HUD.renderAll());
+  }
+
+  // ───────── 搬移存檔（電腦 ↔ 手機） ─────────
+  // 存檔代碼 = "SL1:" + base64(gzip(JSON))；瀏覽器不支援壓縮時用 "SL0:" + base64(JSON)。下載的檔案內容就是這段代碼。
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  async function pack(S) {
+    const json = JSON.stringify(S);
+    if (window.CompressionStream) {
+      const st = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
+      return 'SL1:' + b64(new Uint8Array(await new Response(st).arrayBuffer()));
+    }
+    return 'SL0:' + b64(new TextEncoder().encode(json));
+  }
+  async function unpack(text) {
+    text = (text || '').trim();
+    if (text.startsWith('{')) return JSON.parse(text);
+    const code = text.replace(/\s+/g, ''), tag = code.slice(0, 4), body = unb64(code.slice(4));
+    if (tag === 'SL1:') {
+      if (!window.DecompressionStream) throw new Error('這個瀏覽器太舊，不能讀壓縮過的存檔');
+      const st = new Blob([body]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return JSON.parse(await new Response(st).text());
+    }
+    if (tag === 'SL0:') return JSON.parse(new TextDecoder().decode(body));
+    throw new Error('看不懂這段代碼');
+  }
+  const slotName = (s) => (s === 'c' ? '挑戰欄位' : `欄位 ${s}`);
+  function slotDesc(i) {
+    const ch = i.challenge && SL.CHALLENGES.find((c) => c.id === i.challenge);
+    return `${ch ? `挑戰：${ch.title}` : U.esc(i.name)}・${i.date || ''}${i.wealth ? `・身家 ${U.money(i.wealth)}` : ''}`;
+  }
+
+  function transfer(back) {
+    if (SL.game.S) G.save();
+    const have = ['1', '2', '3', 'c'].map((s) => ({ s, info: G.slotInfo(s) })).filter((x) => x.info);
+    const box = modal(`<h3>搬移存檔</h3>
+      <p class="dim small">存檔存在每台裝置自己的瀏覽器裡。要從電腦搬到手機（或反過來），先在這台匯出，再到另一台匯入。</p>
+      <h4>匯出</h4>
+      ${have.length ? have.map((x) => `<div class="xf-row"><span><b>${slotName(x.s)}</b><small>${slotDesc(x.info)}</small></span>
+        <span class="xf-btns"><button class="btn sm" data-dl="${x.s}">下載檔案</button><button class="btn sm" data-cp="${x.s}">複製代碼</button>
+        ${navigator.canShare ? `<button class="btn sm" data-sh="${x.s}">分享</button>` : ''}</span></div>`).join('')
+        : '<p class="dim small">這台裝置還沒有存檔。</p>'}
+      <textarea id="xf-out" class="xf-code hidden" readonly></textarea>
+      <h4>匯入</h4>
+      <div class="xf-in">
+        <label class="btn sm">選擇存檔檔案<input type="file" id="xf-file" accept=".txt,.json,text/plain,application/json" hidden></label>
+        <span class="dim small">或把代碼貼在下面</span>
+      </div>
+      <textarea id="xf-paste" class="xf-code" placeholder="貼上 SL1: 開頭的存檔代碼"></textarea>
+      <div class="xf-in"><span class="dim small">匯入到</span>
+        ${['1', '2', '3'].map((s) => `<label><input type="radio" name="xf-slot" value="${s}" ${s === '1' ? 'checked' : ''}> 欄位 ${s}${G.slotInfo(s) ? '<small class="warn">（有存檔）</small>' : ''}</label>`).join('')}</div>
+      <p class="dim small">挑戰模式的存檔會自動放到挑戰欄位。</p>
+      <div class="mdl-foot"><button class="btn ghost" id="xf-x">返回</button><button class="btn primary" id="xf-go">匯入</button></div>`, 'small');
+
+    const out = $('#xf-out', box);
+    const fname = (s) => { const i = G.slotInfo(s); return `股市風雲-${s === 'c' ? '挑戰' : '欄位' + s}-${(i?.date || '').replace(/-/g, '')}.txt`; };
+    const codeOf = async (s) => pack(G.rawSlot(s));
+    $$('[data-dl]', box).forEach((b) => (b.onclick = async () => {
+      const code = await codeOf(b.dataset.dl);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
+      a.download = fname(b.dataset.dl);
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      U.toast(`已下載 ${a.download}`, 'good');
+    }));
+    $$('[data-cp]', box).forEach((b) => (b.onclick = async () => {
+      const code = await codeOf(b.dataset.cp);
+      out.value = code; out.classList.remove('hidden');
+      try { await navigator.clipboard.writeText(code); U.toast(`已複製存檔代碼（${U.int(code.length)} 字）。代碼很長，LINE 訊息放不下，建議貼到 Email 或記事本；用「下載檔案」或「分享」比較方便`, 'good'); }
+      catch { out.select(); U.toast('沒辦法自動複製，請手動全選下面的代碼複製', 'bad'); }
+    }));
+    $$('[data-sh]', box).forEach((b) => (b.onclick = async () => {
+      const code = await codeOf(b.dataset.sh);
+      const file = new File([code], fname(b.dataset.sh), { type: 'text/plain' });
+      try {
+        if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: '股市風雲存檔' });
+        else await navigator.share({ text: code, title: '股市風雲存檔' });
+      } catch (e) { if (e.name !== 'AbortError') U.toast('分享失敗，改用下載或複製', 'bad'); }
+    }));
+    $('#xf-file', box).onchange = async (e) => {
+      const f = e.target.files[0];
+      if (f) { $('#xf-paste', box).value = await f.text(); U.toast(`已讀取 ${f.name}，按「匯入」`); }
+    };
+    $('#xf-x', box).onclick = () => (back ? back() : closeModal());
+    $('#xf-go', box).onclick = async () => {
+      let S;
+      if (!$('#xf-paste', box).value.trim()) return U.toast('請先選擇存檔檔案，或貼上存檔代碼', 'bad');
+      try { S = await unpack($('#xf-paste', box).value); }
+      catch (e) { return U.toast(e.message?.startsWith('這個瀏覽器') ? e.message : '匯入失敗：代碼不完整或不是股市風雲的存檔，請重新複製一次', 'bad'); }
+      if (!S || !S.acct || !S.life || !S.date) return U.toast('匯入失敗：這不是股市風雲的存檔', 'bad');
+      const slot = S.challenge ? 'c' : box.querySelector('[name="xf-slot"]:checked').value;
+      const old = G.slotInfo(slot);
+      if (old && !window.confirm(`${slotName(slot)}已經有存檔（${old.name}・${old.date}），要覆蓋嗎？`)) return;
+      if (SL.game.S && G.slot === slot) { SL.HUD.stopPlay?.(); SL.game.S = null; } // 正在玩的欄位被覆蓋：回到標題重新讀
+      if (!G.putSlot(slot, S)) return U.toast('匯入失敗：瀏覽器儲存空間不足', 'bad');
+      U.toast(`已匯入到${slotName(slot)}：${S.life.name}・${S.date}`, 'good');
+      title();
+    };
   }
 
   // 字體大小：小 / 中 / 大 / 特大（記在這台電腦的瀏覽器裡）
@@ -378,7 +480,12 @@ SL.Screens = (() => {
         <h4>副業</h4>
         <ul><li><b>新股抽籤</b>：有新股要掛牌時可以申購（手續費 20 元、預扣一張的價款，沒中退款）。熱門的會跳通知，其他的看新聞或「副業」分頁。中籤的那張在掛牌日撥入帳戶。承銷價和中籤率是依首日行情推估的，越熱門越難抽。</li>
           <li><b>股東會紀念品</b>：每年 3 月公布今年各家的紀念品和最後過戶日，那天收盤時持有 1 股就能領，大約兩個半月後收到。分類集滿有獎勵，重複的可以賣給收購的阿伯。紀念品是遊戲設定，不是真實資料。</li>
-          <li><b>代操</b>：名聲 50 以上、過完第一年後，親友會把錢交給你操作。客戶的錢跟著你帳戶每天的報酬漲跌，每月收管理費、年底收超額獲利分紅。虧太多或回檔太深客戶會解約，賠很多可能被告；私下代操也可能被檢舉。</li></ul>
+          <li><b>代操</b>：名聲 50 以上、過完第一年後，親友會把錢交給你操作。客戶的錢跟著你帳戶每天的報酬漲跌，每月收管理費、年底收超額獲利分紅。虧太多或回檔太深客戶會解約，賠很多可能被告；私下代操也可能被檢舉。</li>
+          <li><b>財經頻道</b>：開一個自己的頻道，在行情列表選好股票後到「副業」分頁喊單看多或看空，20 個交易日後用含息報酬結算：說中漲粉、說錯掉粉，一個月漲（跌）超過 15% 會爆紅。粉絲多了有廣告分潤和業配（有些業配會出事）；年初可以選擇曬去年的對帳單。粉絲 1 萬以上能開付費群，但沒有執照收費報明牌是違法的，人越多越容易被抓。</li>
+          <li><b>借券出借</b>（2003 年 7 月起）：把抱著的台股整張借給想放空的人，自己定年費率：低一點容易借出、高一點可能要等。借出期間每天累計費用，券商抽 20%，還券時入帳；借方大約三個月會還，最長半年，也可以主動召回（3 個交易日）。借出中的股票照樣能賣，會自動召回；除權息照樣補給你，但最後過戶日借出中的股數領不到紀念品。融資買的股票不能出借。</li></ul>
+        <h4>退休</h4>
+        <ul><li><b>退休目標</b>：在「退休」分頁立下「幾歲前身家達到多少」的目標，會幫你算要達標每年需要多少報酬、照目前的速度幾歲會達標。達標時可以選擇提早退休（簡樸、舒適、享受三種生活費），也可以隨時自己決定退休。退休後沒有薪水和年終，每月從現金扣生活費；錢只夠撐 12 年時會提醒你，可以回去上班。</li>
+          <li><b>女兒的帳戶</b>：有了女兒之後，可以幫她開戶，選擇買 0050、台積電或放定存，每月自動存或一次存入。每年贈與超過免稅額（2008 年以前 111 萬、2009 年起 220 萬、2022 年起 244 萬）的部分要繳 10% 贈與稅。過年的壓歲錢可以幫她存起來；她 13 歲以後可以讓她自己選股，有沒有教過她投資會差很多。</li></ul>
         <h4>挑戰模式與存檔</h4>
         <ul><li>標題畫面的「挑戰模式」從歷史切出七段行情，固定本金挑戰目標，會記錄最佳成績。</li>
           <li>人生有三個存檔欄位，挑戰另外一個欄位。</li></ul>
@@ -387,5 +494,5 @@ SL.Screens = (() => {
     $('#hp-x', box).onclick = closeModal;
   }
 
-  return { title, show, modal, closeModal, say, yearReview, caughtUp, challengeEnd, overview, menu, help };
+  return { title, show, modal, closeModal, say, yearReview, caughtUp, challengeEnd, overview, menu, help, transfer, pack, unpack };
 })();

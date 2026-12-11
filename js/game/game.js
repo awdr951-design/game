@@ -36,6 +36,7 @@ SL.game = (() => {
   G.age = () => SL.TIME.age0 + (G.year() - 2000);
   G.career = (d = G.date()) => {
     if (G.S?.challenge) return SL.CHALLENGER;
+    if (G.S?.life.flags.early_retire) return SL.FIRE;
     if (G.S?.life.flags.retire && d >= SL.RETIRE.date) return SL.RETIRE;
     return SL.CAREER.filter((c) => c.date <= d).at(-1);
   };
@@ -239,7 +240,7 @@ SL.game = (() => {
     S.ys = { nav: 1, i: G.i0, d: G.date(), y: G.year() };
     S.acct.navHist.push(1);
     S.acct.valHist.push(S.acct.cash);
-    SL.Ext.attach(G); SL.Side.attach(G);
+    SL.Ext.attach(G); SL.Side.attach(G); SL.Media.attach(G); SL.Lend.attach(G); SL.Plan.attach(G);
     G.emit('start');
     G.checkEvents();
     const ph = G.phases()[0];
@@ -359,10 +360,10 @@ SL.game = (() => {
     }
     // 升遷 / 退休
     const car = G.career();
-    const ci = car === SL.RETIRE ? 99 : car === SL.CHALLENGER ? -1 : SL.CAREER.indexOf(car);
+    const ci = car === SL.RETIRE ? 99 : car === SL.FIRE ? 98 : car === SL.CHALLENGER ? -1 : SL.CAREER.indexOf(car);
     if (ci !== S.careerIdx) {
       S.careerIdx = ci;
-      if (car !== SL.CHALLENGER) U.toast(car === SL.RETIRE ? '正式退休，不再有薪水與年終' : `升任${car.title}，每月可存 ${U.money(car.monthly)}`, 'good');
+      if (car !== SL.CHALLENGER) U.toast(car === SL.RETIRE || car === SL.FIRE ? '正式退休，不再有薪水與年終' : `升任${car.title}，每月可存 ${U.money(car.monthly)}`, 'good');
     }
     // 新股上市
     for (const key of SL.UNIVERSE) {
@@ -381,6 +382,8 @@ SL.game = (() => {
     G.checkEvents();
     SL.Ext.morning(G);
     SL.Side.morning(G);
+    SL.Media.morning(G);
+    SL.Plan.morning(G);
     const ph = G.phases()[0];
     if (ph) openPhase(ph);
     else endDay(); // 沒有任何盤可以交易（例如台股休市、美股還沒開通）：這天直接收盤
@@ -416,6 +419,9 @@ SL.game = (() => {
     SL.Rival.step(G);
     SL.Ext.endDay(G);
     SL.Side.endDay(G);
+    SL.Media.endDay(G);
+    SL.Lend.endDay(G);
+    SL.Plan.endDay(G);
     SL.Achieve.check(G);
     if (S.researchCD > 0) S.researchCD--;
     if (S.life.stress >= 100 && S.day - S.burnoutDay > 250 && !S.challenge) { S.burnoutDay = S.day; G.queue.push(SL.Story.byId('burnout')); }
@@ -962,12 +968,15 @@ SL.game = (() => {
     G.slot = slot;
     await attach(S);
     if (S.rival?.v !== 2) SL.Rival.migrate(G);
-    SL.Ext.attach(G); SL.Side.attach(G);
+    SL.Ext.attach(G); SL.Side.attach(G); SL.Media.attach(G); SL.Lend.attach(G); SL.Plan.attach(G);
     G.emit('start');
     G.emit('day');
     return true;
   };
   G.wipe = (slot = G.slot) => U.store.del(SLOT_KEY(slot));
+  // 搬移存檔用：讀出 / 寫入整個欄位的原始資料
+  G.rawSlot = (slot) => U.store.get(SLOT_KEY(slot));
+  G.putSlot = (slot, S) => U.store.set(SLOT_KEY(slot), S);
 
   return G;
 })();

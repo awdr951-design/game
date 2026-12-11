@@ -191,7 +191,8 @@ SL.Side = (() => {
     const S = g.S, Gf = state(g).gift;
     while (Gf.tp < Gf.tab.length && Gf.tab[Gf.tp].td <= S.day) {
       const x = Gf.tab[Gf.tp++];
-      if ((S.acct.pos[x.key]?.qty || 0) >= 1) {
+      // 借出中的股數領不到
+      if ((S.acct.pos[x.key]?.qty || 0) - (SL.Lend ? SL.Lend.lentOut(g, x.key) : 0) >= 1) {
         const d = new Date(g.date(x.td) + 'T00:00:00'); d.setDate(d.getDate() + 75);
         Gf.pend.push({ key: x.key, item: x.item, arrive: ymd(d), y: Gf.y });
       }

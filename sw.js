@@ -1,6 +1,6 @@
 // 離線快取：一律先抓網路（拿到最新的程式與行情），抓不到才用快取
 // 抓網路時要求伺服器確認新版（cache: 'no-cache'），避免瀏覽器拿舊的 HTTP 快取
-const CACHE = 'stocklife-v6';
+const CACHE = 'stocklife-v7';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html'])).then(() => self.skipWaiting()));

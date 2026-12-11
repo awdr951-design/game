@@ -938,9 +938,82 @@ SL.HUD = (() => {
   }
 
   // ───────── 右側：副業（新股抽籤、代操、股東會紀念品） ─────────
+  // 分頁裡有下拉選單或輸入框正在用的時候，自動播放先不要重畫（不然選單會被關掉）
+  const busy = (box) => { const e = document.activeElement; return box.contains(e) && /^(SELECT|INPUT)$/.test(e.tagName) && e.type !== 'checkbox'; };
+  const uiLend = {};
+  function mediaHTML(link, md) {
+    const S = G.S, MD = SL.Media, M = MD.state(G);
+    const tot = M.hits + M.miss;
+    const head = `<h5>財經頻道 <small class="dim">${M.on ? `${M.plat}・粉絲 ${MD.fmtSubs(M.subs)}・` : ''}${tot ? `命中 ${M.hits}/${tot}・` : ''}累計收入 ${U.money(M.earn)}</small></h5>`;
+    if (M.banned) return `${head}<div class="dim small">你的頻道因為非法投顧被停權了。</div>`;
+    if (!M.on) return `${head}<div class="dim small">開一個自己的${MD.plat(G)}，公開喊單：說中漲粉、說錯掉粉。粉絲多了有廣告分潤和業配找上門。</div>
+      <div class="md-act"><button class="btn sm primary" id="md-start">開始經營</button></div>`;
+    const sel = S.sel, why = MD.canCall(G, sel);
+    const calls = M.calls.map((c) => {
+      const r = MD.callRet(G, c);
+      return `<div class="mdc"><span>${link(c.key)}<small>${c.dir > 0 ? '看多' : '看空'}・${md(c.due)} 結算</small></span><b class="${U.dir(r)}">${U.pct(r, 1)}</b></div>`;
+    }).join('');
+    const hist = M.hist.slice(0, 4).map((h) => `<div class="mdc past"><span>${link(h.key)}<small>${h.dir > 0 ? '看多' : '看空'}・${h.tag}</small></span>
+      <span class="r"><b class="${U.dir(h.r)}">${U.pct(h.r, 1)}</b><small>粉絲 ${h.d >= 0 ? '+' : ''}${U.int(h.d)}</small></span></div>`).join('');
+    const paid = M.paid
+      ? `<div class="mdc paid"><span><b>付費 LINE 群</b><small>${U.int(M.paid.n)} 人・月費 ${U.money(MD.FEE)}・累計 ${U.money(M.paidInc)}</small></span><button class="btn sm ghost" id="md-unpaid">收掉</button></div>`
+      : M.subs >= 1e4 ? '<div class="md-act"><button class="btn sm ghost" id="md-paid" title="沒有投顧執照收費報明牌是違法的">開付費 LINE 群（違法，可能被抓）</button></div>' : '';
+    return `${head}
+      <div class="md-call"><span>喊單：<b>${sel && !SL.STOCKS[sel]?.index ? SL.stockName(sel, S.mode) : '（先選一檔股票）'}</b></span>
+        <button class="btn sm buy" data-mdc="1" ${why ? 'disabled' : ''}>看多</button><button class="btn sm sell" data-mdc="-1" ${why ? 'disabled' : ''}>看空</button>
+        <small class="dim">${why || `${MD.DAYS} 個交易日後用含息報酬結算`}</small></div>
+      ${calls}${hist}${paid}`;
+  }
+  function lendHTML(link, md) {
+    const S = G.S, LD = SL.Lend, L = LD.state(G), a = S.acct;
+    const out = L.list.filter((x) => x.st !== 'wait').reduce((s, x) => s + x.qty, 0);
+    const head = `<h5>借券出借 <small class="dim">${out ? `借出中 ${out / 1000} 張・` : ''}累計收入 ${U.money(L.inc)}</small></h5>`;
+    if (!LD.opened(G)) return `${head}<div class="dim small">${S.mode === 'hidden' ? '再過一陣子' : '2003 年 7 月'}開放：把抱著的台股借給想放空的人，賺出借費。</div>`;
+    const keys = Object.keys(a.pos).filter((k) => LD.can(G, k));
+    const rows = keys.map((k) => {
+      const n = LD.lendable(G, k) / 1000;
+      if (!n) return (a.pos[k].loan || 0) > 0 && !LD.reserved(G, k) ? `<div class="lnd"><span>${link(k)}<small>融資買進的股票不能出借</small></span></div>` : '';
+      const mk = LD.mktRate(G, k), u = (uiLend[k] ||= { r: 1, n });
+      u.n = Math.min(Math.max(1, u.n), n);
+      const rates = [mk * 0.7, mk, mk * 1.5, mk * 2.5].map((r) => Math.max(0.001, +r.toFixed(4)));
+      const lab = ['好借出', '行情', '高一點', '難借出'];
+      return `<div class="lnd"><span>${link(k)}<small>可出借 ${n} 張・行情年費率 ${U.pct(mk, 2, false)}</small></span>
+        <span class="lnd-f"><input type="number" min="1" max="${n}" value="${u.n}" data-lnum="${k}"> 張
+        <select data-lrate="${k}">${rates.map((r, i) => `<option value="${i}" ${u.r === i ? 'selected' : ''}>${U.pct(r, 2, false)}（${lab[i]}）</option>`).join('')}</select>
+        <button class="btn sm" data-lend="${k}" data-rates="${rates.join(',')}">出借</button></span></div>`;
+    }).join('');
+    const st = (x) => (x.st === 'wait' ? '等人來借' : x.st === 'out' ? `${md(x.d1)} 借出` : `召回中，${md(x.ret)} 還券`);
+    const list = L.list.map((x) => `<div class="lnd on"><span>${link(x.key)}<small>${x.qty / 1000} 張・年費率 ${U.pct(x.rate, 2, false)}・${st(x)}</small></span>
+      <span class="r"><b class="up">${U.money(x.acc * (1 - LD.CUT))}</b><small>累計</small></span>
+      ${x.st === 'recall' ? '<span></span>' : `<button class="btn sm ghost" data-lcan="${x.id}">${x.st === 'wait' ? '取消' : '召回'}</button>`}</div>`).join('');
+    return `${head}${list}${rows || (list ? '' : '<div class="dim small">手上沒有可以出借的台股（融資買的不行）。</div>')}
+      <div class="dim small lnd-note">借出去的股票還是可以賣（自動召回）；除權息照樣補給你，但最後過戶日借出中的股數領不到紀念品。券商抽 20%，還券時入帳。</div>`;
+  }
+  function bindSideExtra() {
+    const MD = SL.Media, LD = SL.Lend;
+    if ($('#md-start')) $('#md-start').onclick = () => { MD.start(G); renderSide(); };
+    $$('#tab-side [data-mdc]').forEach((b) => (b.onclick = () => { const r = MD.call(G, G.S.sel, +b.dataset.mdc); if (!r.ok) U.toast(r.msg, 'bad'); renderSide(); }));
+    if ($('#md-paid')) $('#md-paid').onclick = () => {
+      if (!window.confirm('沒有投顧執照收費報明牌違反投信投顧法，人越多越容易被抓。確定要開？')) return;
+      MD.openPaid(G); renderSide();
+    };
+    if ($('#md-unpaid')) $('#md-unpaid').onclick = () => { MD.closePaid(G); renderSide(); };
+    $$('#tab-side [data-lnum]').forEach((i) => (i.onchange = () => { (uiLend[i.dataset.lnum] ||= { r: 1 }).n = Math.floor(+i.value) || 1; }));
+    $$('#tab-side [data-lrate]').forEach((s) => (s.onchange = () => { (uiLend[s.dataset.lrate] ||= { n: 1 }).r = +s.value; }));
+    $$('#tab-side [data-lend]').forEach((b) => (b.onclick = () => {
+      const k = b.dataset.lend, u = uiLend[k] || { r: 1, n: 1 }, rates = b.dataset.rates.split(',').map(Number);
+      const n = Math.floor(+$(`#tab-side [data-lnum="${k}"]`).value) || u.n;
+      const r = LD.offer(G, k, n, rates[u.r ?? 1]);
+      if (!r.ok) U.toast(r.msg, 'bad');
+      renderSide();
+    }));
+    $$('#tab-side [data-lcan]').forEach((b) => (b.onclick = () => { LD.cancel(G, +b.dataset.lcan); renderSide(); }));
+  }
+
   function renderSide() {
     const S = G.S, box = $('#tab-side');
     if (S.challenge) { box.innerHTML = '<div class="dim c pad">挑戰模式沒有副業。</div>'; return; }
+    if (busy(box)) return;
     const SD = SL.Side, X = SD.state(G), I = X.ipo, Gf = X.gift, C = X.cli;
     const nm = (k) => SL.stockName(k, S.mode);
     const link = (k) => (G.available(k) ? `<a data-key="${k}">${nm(k)}</a>` : `<b>${nm(k)}</b>`);
@@ -975,7 +1048,7 @@ SL.HUD = (() => {
     const day = S.day;
     const soon = Gf.y === G.year() ? Gf.tab.slice(Gf.tp).filter((x) => x.td - day <= 45).slice(0, 10) : [];
     const soonRows = soon.map((x) => {
-      const it = SD.GIFT[x.item], held = (S.acct.pos[x.key]?.qty || 0) >= 1;
+      const it = SD.GIFT[x.item], held = (S.acct.pos[x.key]?.qty || 0) - SL.Lend.lentOut(G, x.key) >= 1;
       return `<div class="gft"><span>${link(x.key)}<small class="r${it.r}">${it.n}</small></span><span class="dim">${md(x.td)} 過戶</span><span>${held ? '<b class="up">✔ 會拿到</b>' : ''}</span></div>`;
     }).join('');
     const pend = Gf.pend.map((p) => `<span class="chip">${nm(p.key)}・${SD.GIFT[p.item].n}</span>`).join('');
@@ -989,7 +1062,9 @@ SL.HUD = (() => {
     }).join('');
     const opt = (k, t) => `<label><input type="checkbox" data-sopt="${k}" ${X.opt[k] ? 'checked' : ''}> ${t}</label>`;
 
-    box.innerHTML = `
+    const html = `
+      ${mediaHTML(link, md)}
+      ${lendHTML(link, md)}
       <h5>新股抽籤 <small class="dim">申購 ${I.n} 次・中籤 ${I.won} 次${I.won ? `・首日價差合計 ${U.money(I.gain)}` : ''}</small>
         ${act.filter((ap) => ap.st === 'open').length > 1 ? '<button class="btn sm ghost" id="ipo-all">全部申購</button>' : ''}</h5>
       ${actRows || '<div class="dim small">目前沒有可以抽的新股。有新股要掛牌時會通知你。</div>'}
@@ -1002,7 +1077,11 @@ SL.HUD = (() => {
       ${soonRows ? `<div class="dim small">接下來的最後過戶日（收盤時持有 1 股就能領）：</div>${soonRows}` : `<div class="dim small">${G.date() < `${G.year()}-03-01` ? '每年 3 月公布今年的紀念品。' : '今年的最後過戶日都過了。'}</div>`}
       ${pend ? `<div class="gpend">等著收：${pend}</div>` : ''}
       ${book}
-      <div class="club-opt">${opt('ipo', '抽籤通知')}${opt('gift', '紀念品季')}${opt('cli', '代操邀約')}</div>`;
+      <div class="club-opt">${opt('ipo', '抽籤通知')}${opt('gift', '紀念品季')}${opt('cli', '代操邀約')}<label><input type="checkbox" id="md-deal" ${SL.Media.state(G).opt.deal ? 'checked' : ''}> 業配邀約</label></div>`;
+    if (box._html === html) return;
+    box.innerHTML = box._html = html;
+    bindSideExtra();
+    if ($('#md-deal')) $('#md-deal').onchange = (e) => { SL.Media.state(G).opt.deal = e.target.checked; G.save(); };
     $$('#tab-side [data-key]').forEach((a) => (a.onclick = () => select(a.dataset.key)));
     $$('#tab-side [data-ipo]').forEach((b) => (b.onclick = () => {
       const ap = I.apps.find((x) => x.key === b.dataset.ipo && x.st === 'open');
@@ -1022,6 +1101,83 @@ SL.HUD = (() => {
     }));
     if ($('#gift-sell')) $('#gift-sell').onclick = () => { SD.sellDup(G); renderSide(); };
     $$('#tab-side [data-sopt]').forEach((c) => (c.onchange = () => { X.opt[c.dataset.sopt] = c.checked; G.save(); }));
+  }
+
+  // ───────── 退休分頁：退休目標、提早退休、女兒的帳戶 ─────────
+  function renderPlan() {
+    const S = G.S, box = $('#tab-plan');
+    if (S.challenge) { box.innerHTML = '<div class="dim c pad">挑戰模式沒有退休規劃。</div>'; return; }
+    if (busy(box)) return;
+    const PL = SL.Plan, P = PL.state(G), K = P.kid, age = G.age(), w = G.wealth();
+    const hid = S.mode === 'hidden';
+    const dl = (d) => (hid ? G.shortDate(d) : d.replaceAll('-', '/'));
+    let goal;
+    if (!P.goal) {
+      goal = `<div class="dim small">定一個目標：幾歲前，身家（股票、現金、房子、車子）要達到多少。達成之後可以選擇提早退休。</div>
+        <div class="pl-form">在 <select id="pl-age">${PL.AGES.filter((a) => a > age).map((a) => `<option ${a === Math.max(age + 10, 45) ? 'selected' : ''}>${a}</option>`).join('')}<option>${age + 1}</option></select> 歲前，身家達到
+        <select id="pl-amt">${PL.AMTS.map((x) => `<option value="${x}" ${x === 3e7 ? 'selected' : ''}>${U.money(x)}</option>`).join('')}</select>
+        <button class="btn sm primary" id="pl-set">立下目標</button></div>`;
+    } else {
+      const pct = Math.min(1, w / P.goal.amt), need = PL.needRate(G), cg = PL.cagr(G), eta = PL.eta(G);
+      const needTxt = P.reached ? '' : need == null ? '已經過了目標年齡' : need === Infinity ? '幾乎不可能，考慮調整目標吧' : need <= 0 ? '光存薪水就夠了' : `每年 ${U.pct(need, 1)}`;
+      goal = `<div class="pl-goal">
+        <div class="pl-t"><b>${P.goal.age} 歲前，身家 ${U.money(P.goal.amt)}</b>${P.reached ? `<span class="up">✔ ${dl(P.reached)} 達成</span>` : ''}<button class="btn sm ghost" id="pl-edit">修改</button></div>
+        <div class="pl-bar"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>
+        <div class="pl-kv"><span>現在</span><b>${age} 歲・${U.money(w)}（${U.pct(pct, 0, false)}）</b></div>
+        ${P.reached ? '' : `<div class="pl-kv"><span>還差</span><b>${U.money(P.goal.amt - w)}</b></div>
+        <div class="pl-kv"><span>每年存下的薪水＋年終（約）</span><b>${U.money(PL.annualSave(G))}</b></div>
+        <div class="pl-kv"><span>要準時達標，報酬率需要</span><b>${needTxt}</b></div>
+        ${cg != null ? `<div class="pl-kv"><span>照你目前的年化報酬 ${U.pct(cg, 1)}</span><b>${eta ? `${eta} 歲達標` : '很難達標'}</b></div>` : ''}`}
+      </div>`;
+    }
+    let fire;
+    if (PL.retired(G)) {
+      const c = Math.round(P.fire.cost), yrs = w / (c * 12);
+      fire = `<div class="pl-kv"><span>${P.fire.age} 歲退休（${dl(P.fire.d)}）</span><b>每月生活費 ${U.money(c)}</b></div>
+        <div class="pl-kv"><span>身家夠撐</span><b class="${yrs < 15 ? 'down' : ''}">${yrs > 99 ? '一輩子' : `${yrs.toFixed(1)} 年`}</b></div>
+        <div class="md-act"><button class="btn sm ghost" id="pl-work">回去上班</button></div>`;
+    } else if (G.flag('retire')) fire = '<div class="dim small">你已經決定退休了。</div>';
+    else fire = `<div class="dim small">不想等了？現在就可以退休：之後沒有薪水和年終，每月從現金扣生活費（每年漲約 1.5%）。常見的「4% 法則」建議身家至少是一年生活費的 25 倍。</div>
+      <div class="pl-fire">${PL.COSTS.map((x, i) => `<button class="btn sm ${w >= x.c * 300 ? 'primary' : ''}" data-fire="${i}">${x.t}退休 <small>每月 ${U.money(x.c)}・建議 ${U.money(x.c * 300)}</small></button>`).join('')}</div>`;
+    const hist = P.hist.slice(-5).reverse().map((h) => `<div class="dim small">${dl(h.d)}　${U.esc(h.t)}</div>`).join('');
+
+    let kid;
+    if (!PL.hasKid(G)) kid = '<div class="dim small">有了孩子之後，可以幫孩子開一個帳戶，把財富傳承下去。</div>';
+    else if (!K.open) kid = `<div class="dim small">幫女兒開一個帳戶，存錢進去讓它慢慢複利長大。每年贈與有免稅額，超過的部分要繳 10% 贈與稅。</div>
+      <div class="pl-fire">${PL.HOWS.filter((h) => h !== 'self').map((h) => `<button class="btn sm" data-kopen="${h}">開戶，${h === 'bank' ? '放定存' : `買 ${PL.howName(G, h)}`}</button>`).join('')}</div>`;
+    else {
+      const base = K.put + K.red, r = base > 0 ? K.v / base - 1 : 0, y = G.year(), used = K.yr[y] || 0, ex = PL.exempt(y), left = Math.max(0, ex - used);
+      const key = PL.kidKey(K), kage = PL.kidAge(G);
+      kid = `<div class="pl-goal">
+        <div class="pl-kv"><span>帳戶價值</span><b class="big">${U.money(K.v)}</b></div>
+        <div class="pl-kv"><span>你存進去的 ${U.money(K.put)}${K.red ? `＋壓歲錢 ${U.money(K.red)}` : ''}</span><b class="${U.dir(r)}">${U.pct(r, 1)}</b></div>
+        <div class="pl-kv"><span>投資方式</span><select id="kd-how">${PL.HOWS.map((h) => `<option value="${h}" ${K.how === h ? 'selected' : ''} ${h === 'self' && kage < 13 ? 'disabled' : ''}>${PL.howName(G, h)}${h === 'self' && kage < 13 ? '（13 歲以後）' : ''}</option>`).join('')}</select></div>
+        ${K.how === 'self' && key ? `<div class="pl-kv"><span>她現在買的</span><b><a data-key="${key}">${SL.stockName(key, S.mode)}</a></b></div>` : ''}
+        <div class="pl-kv"><span>每月自動存</span><select id="kd-auto">${[0, 3000, 5000, 10000, 20000, 50000, 100000].map((x) => `<option value="${x}" ${K.auto === x ? 'selected' : ''}>${x ? U.money(x) : '不存'}</option>`).join('')}</select></div>
+        <div class="pl-kv"><span>今年已贈與</span><b>${U.money(used)}／免稅額 ${U.money(ex)}</b></div>
+        ${K.tax ? `<div class="pl-kv"><span>累計贈與稅</span><b>${U.money(K.tax)}</b></div>` : ''}
+        <div class="pl-fire">${[1e5, 5e5, 1e6].map((x) => `<button class="btn sm" data-kgive="${x}" ${G.spendable() >= x ? '' : 'disabled'}>存 ${U.money(x)}</button>`).join('')}
+          ${left >= 1e4 ? `<button class="btn sm primary" data-kgive="${left}" ${G.spendable() >= left ? '' : 'disabled'}>用完今年免稅額（${U.money(left)}）</button>` : ''}</div>
+        ${K.picks.length ? `<div class="dim small">她的選股：${K.picks.slice(0, 6).map((p) => `${G.shortDate(p.d)} ${SL.stockName(p.key, S.mode)}`).join('、')}</div>` : ''}
+      </div>`;
+    }
+    const html = `<h5>退休目標</h5>${goal}<h5>提早退休</h5>${fire}${hist}<h5>女兒的帳戶 <small class="dim">傳承</small></h5>${kid}`;
+    if (box._html === html) return;
+    box.innerHTML = box._html = html;
+    const re = () => { box._html = null; renderPlan(); };
+    if ($('#pl-set')) $('#pl-set').onclick = () => { const r = PL.setGoal(G, +$('#pl-amt').value, +$('#pl-age').value); if (!r.ok) U.toast(r.msg, 'bad'); re(); };
+    if ($('#pl-edit')) $('#pl-edit').onclick = () => { P.goal = null; P.reached = null; re(); };
+    if ($('#pl-work')) $('#pl-work').onclick = () => { if (window.confirm('結束退休生活，回去上班？')) { PL.backToWork(G); re(); } };
+    $$('#tab-plan [data-fire]').forEach((b) => (b.onclick = () => {
+      const x = PL.COSTS[+b.dataset.fire];
+      if (!window.confirm(`現在就提早退休？之後沒有薪水和年終，每月從現金扣 ${U.money(x.c)} 生活費。`)) return;
+      PL.retire(G, x.c); re();
+    }));
+    $$('#tab-plan [data-kopen]').forEach((b) => (b.onclick = () => { PL.openKid(G, b.dataset.kopen); re(); }));
+    $$('#tab-plan [data-kgive]').forEach((b) => (b.onclick = () => { const r = PL.give(G, +b.dataset.kgive); if (r.msg) U.toast(r.msg, 'bad'); re(); }));
+    if ($('#kd-how')) $('#kd-how').onchange = (e) => { const r = PL.setHow(G, e.target.value); if (!r.ok && r.msg) U.toast(r.msg, 'bad'); e.target.blur(); re(); };
+    if ($('#kd-auto')) $('#kd-auto').onchange = (e) => { K.auto = +e.target.value; G.save(); e.target.blur(); re(); };
+    $$('#tab-plan [data-key]').forEach((a) => (a.onclick = () => select(a.dataset.key)));
   }
 
   // ───────── 手機版：一次只顯示一頁（行情 / 走勢 / 下單 / 帳戶） ─────────
@@ -1073,7 +1229,7 @@ SL.HUD = (() => {
     lastSlow = now;
     renderWatch();
     const t = activeTab();
-    ({ pos: renderPos, mkt: renderMarket, orders: renderOrders, rank: renderRank, news: renderNews, log: renderLog, years: renderYears, club: renderClub, side: renderSide })[t]?.();
+    ({ pos: renderPos, mkt: renderMarket, orders: renderOrders, rank: renderRank, news: renderNews, log: renderLog, years: renderYears, club: renderClub, side: renderSide, plan: renderPlan })[t]?.();
   }
 
   function bind() {

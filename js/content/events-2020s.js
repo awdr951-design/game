@@ -193,7 +193,7 @@ SL.EVENTS.y2020s = [
     fx: { stress: 4, log: '送別陳老師' },
   },
   {
-    id: 'final', date: '2024-06-18', title: '世界第一',
+    id: 'final', date: '2024-06-18', cond: (G) => !G.flag('early_retire'), title: '世界第一',
     lines: [
       ['news', '{S:US:NVDA}市值超越微軟與蘋果，躍居全球市值第一大公司。'],
       (G) => (G.flag('married') ? ['narr', '下班回家，小雯泡了兩杯茶，坐在陽台上等你。'] : null),
